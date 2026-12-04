@@ -1,0 +1,233 @@
+{
+  "total": 8,
+  "passed": 8,
+  "pass_rate": 1.0,
+  "results": [
+    {
+      "id": "attention-table2",
+      "expected_chart": true,
+      "chart": {
+        "chart_type": "column",
+        "title": "BLEU 对比",
+        "categories": [
+          "ByteNet [18]",
+          "Deep-Att + PosUnk [39]",
+          "GNMT + RL [38]",
+          "ConvS2S [9]",
+          "MoE [32]",
+          "Transformer (big)"
+        ],
+        "series": [
+          {
+            "name": "BLEU EN-DE",
+            "values": [
+              23.75,
+              0.0,
+              24.6,
+              25.16,
+              26.03,
+              28.4
+            ]
+          },
+          {
+            "name": "BLEU EN-FR",
+            "values": [
+              0.0,
+              39.2,
+              39.92,
+              40.46,
+              40.56,
+              41.8
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "decision": true,
+        "type": true,
+        "series": true,
+        "categories": true
+      },
+      "passed": true
+    },
+    {
+      "id": "accuracy-single-header",
+      "expected_chart": true,
+      "chart": {
+        "chart_type": "column",
+        "title": "实验结果与性能对比",
+        "categories": [
+          "Baseline",
+          "Ours",
+          "Ours + aug"
+        ],
+        "series": [
+          {
+            "name": "Accuracy",
+            "values": [
+              81.2,
+              86.8,
+              87.4
+            ]
+          },
+          {
+            "name": "F1",
+            "values": [
+              79.4,
+              84.1,
+              85.0
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "decision": true,
+        "type": true,
+        "series": true,
+        "categories": true
+      },
+      "passed": true
+    },
+    {
+      "id": "percentage-table",
+      "expected_chart": true,
+      "chart": {
+        "chart_type": "column",
+        "title": "评估结果",
+        "categories": [
+          "A",
+          "B",
+          "C"
+        ],
+        "series": [
+          {
+            "name": "Success",
+            "values": [
+              72.5,
+              81.0,
+              84.2
+            ]
+          },
+          {
+            "name": "Cost",
+            "values": [
+              10.0,
+              12.0,
+              15.0
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "decision": true,
+        "type": true,
+        "series": true,
+        "categories": true
+      },
+      "passed": true
+    },
+    {
+      "id": "many-categories",
+      "expected_chart": true,
+      "chart": {
+        "chart_type": "bar",
+        "title": "主实验性能对比",
+        "categories": [
+          "M1",
+          "M2",
+          "M3",
+          "M4",
+          "M5",
+          "M6",
+          "M7",
+          "M8",
+          "M9"
+        ],
+        "series": [
+          {
+            "name": "Score",
+            "values": [
+              61.0,
+              62.0,
+              63.0,
+              64.0,
+              65.0,
+              66.0,
+              67.0,
+              68.0,
+              69.0
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "decision": true,
+        "type": true,
+        "series": true,
+        "categories": true
+      },
+      "passed": true
+    },
+    {
+      "id": "dense-ablation",
+      "expected_chart": false,
+      "chart": null,
+      "checks": {
+        "decision": true
+      },
+      "passed": true
+    },
+    {
+      "id": "non-result-title",
+      "expected_chart": false,
+      "chart": null,
+      "checks": {
+        "decision": true
+      },
+      "passed": true
+    },
+    {
+      "id": "all-text-table",
+      "expected_chart": false,
+      "chart": null,
+      "checks": {
+        "decision": true
+      },
+      "passed": true
+    },
+    {
+      "id": "sparse-values",
+      "expected_chart": true,
+      "chart": {
+        "chart_type": "column",
+        "title": "结果对比",
+        "categories": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E"
+        ],
+        "series": [
+          {
+            "name": "Score",
+            "values": [
+              71.2,
+              0.0,
+              74.8,
+              0.0,
+              76.1
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "decision": true,
+        "type": true,
+        "series": true,
+        "categories": true
+      },
+      "passed": true
+    }
+  ]
+}

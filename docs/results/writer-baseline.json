@@ -1,0 +1,855 @@
+{
+  "cases": [
+    "attention",
+    "rag",
+    "lora"
+  ],
+  "trials": 1,
+  "modes": [
+    "single",
+    "multi-parallel"
+  ],
+  "model": "qwen3.8-flash-next",
+  "summary": {
+    "single": {
+      "runs": 3,
+      "failures": 1,
+      "failure_rate": 0.333,
+      "avg_wall_seconds": 52.095,
+      "avg_quality_score": 0.975,
+      "avg_total_tokens": 5042.0,
+      "avg_calls": 1.0,
+      "quality_with_failures": 0.65
+    },
+    "multi-parallel": {
+      "runs": 3,
+      "failures": 0,
+      "failure_rate": 0.0,
+      "avg_wall_seconds": 48.579,
+      "avg_quality_score": 0.937,
+      "avg_total_tokens": 18297.7,
+      "avg_calls": 11.0,
+      "quality_with_failures": 0.937
+    }
+  },
+  "results": [
+    {
+      "case_id": "attention",
+      "mode": "single",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 31.103,
+      "usage": {
+        "calls": 1,
+        "prompt_tokens": 2167,
+        "completion_tokens": 1781,
+        "total_tokens": 3948
+      },
+      "quality": {
+        "quality_score": 0.95,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 0.8,
+        "citation_coverage": 1.0,
+        "number_grounding": 1.0,
+        "visual_coverage": 0.375,
+        "render_passed": true,
+        "qa_errors": 0,
+        "overflow_slides": 0,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\writer-baseline\\attention\\single\\trial-1\\Attention Is All You Need.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "Attention Is All You Need",
+            "bullets": [
+              "论文标题：Attention Is All You Need",
+              "Google Brain 与 Google Research 联合出品",
+              "核心问题：能否仅用注意力替代循环结构？"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "NIPS 2017, Long Beach, CA, USA",
+            "bullets": [
+              "发表于NIPS 2017（第31届神经信息处理大会）",
+              "循环模型按位置逐步计算，无法并行",
+              "长序列依赖建模受限于顺序处理瓶颈"
+            ],
+            "evidence_ids": [
+              "EV-005",
+              "EV-007"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "摒弃循环/卷积，提出纯注意力架构",
+            "bullets": [
+              "主导模型依赖复杂RNN或CNN编码器-解码器",
+              "提出Transformer：完全基于注意力的新架构",
+              "贡献：消除递归，实现全局依赖建模"
+            ],
+            "evidence_ids": [
+              "EV-002",
+              "EV-003"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "Transformer编码器-解码器架构",
+            "bullets": [
+              "RNN/LSTM曾为序列建模SOTA方法",
+              "核心：缩放点积注意力与多头注意力并行",
+              "两种常用注意力：加性注意力与点积注意力"
+            ],
+            "evidence_ids": [
+              "EV-006",
+              "EV-029"
+            ],
+            "visual_kind": "figure"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "纯注意力机制替代递归",
+            "bullets": [
+              "注意力机制已成为序列建模的核心组件",
+              "Transformer完全摒弃递归结构",
+              "通过注意力直接建模输入输出全局依赖"
+            ],
+            "evidence_ids": [
+              "EV-008",
+              "EV-009"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "多头注意力输出拼接后投影",
+            "bullets": [
+              "多头注意力：各头输出拼接再投影得最终值",
+              "对比RNN/CNN的复杂度与顺序操作数",
+              "表1：层类型最大路径长度与并行度对比"
+            ],
+            "evidence_ids": [
+              "EV-035",
+              "EV-053"
+            ],
+            "visual_kind": "table"
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "Transformer架构与注意力机制验证",
+            "bullets": [
+              "图1：Transformer完整模型架构",
+              "图2左：缩放点积注意力计算流程",
+              "图2右：多头注意力并行结构"
+            ],
+            "evidence_ids": [
+              "EV-016",
+              "EV-023"
+            ],
+            "visual_kind": "figure"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "正弦位置编码与学习嵌入效果相当",
+            "bullets": [
+              "学习位置嵌入与正弦位置编码结果几乎相同",
+              "选择正弦编码以支持外推至更长序列",
+              "局限：序列长度n远小于维度d时优势减弱"
+            ],
+            "evidence_ids": [
+              "EV-061",
+              "EV-068"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "attention",
+      "mode": "multi-parallel",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 49.588,
+      "usage": {
+        "calls": 11,
+        "prompt_tokens": 9742,
+        "completion_tokens": 7700,
+        "total_tokens": 17442
+      },
+      "quality": {
+        "quality_score": 1.0,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 1.0,
+        "citation_coverage": 1.0,
+        "number_grounding": 1.0,
+        "visual_coverage": 0.375,
+        "render_passed": true,
+        "qa_errors": 0,
+        "overflow_slides": 0,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\writer-baseline\\attention\\multi-parallel\\trial-1\\Attention Is All You Need.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "提出完全基于注意力机制的Transformer架构，替代循环与卷积网络完成序列转换任务",
+            "bullets": [
+              "提出Transformer：仅依赖注意力机制的序列模型",
+              "摒弃循环与卷积结构，仅用注意力建模序列依赖",
+              "论文发表于NIPS 2017，作者来自Google Brain/Research",
+              "核心问题：纯注意力能否替代RNN实现高效并行"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "循环模型顺序计算限制并行化，难以建模长距离依赖",
+            "bullets": [
+              "循环模型沿符号位置逐步计算，无法并行",
+              "训练时间随序列长度线性增长",
+              "长距离依赖关系难以有效捕捉",
+              "编码器-解码器架构复杂度高"
+            ],
+            "evidence_ids": [
+              "EV-007"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "提出完全基于注意力机制的Transformer架构，突破循环与卷积对并行化的限制，刷新翻译任务SOTA。",
+            "bullets": [
+              "提出Transformer：完全基于自注意力，无需RNN或CNN",
+              "消除循环依赖，实现训练阶段完全并行化",
+              "WMT 2014英德28.4 BLEU、英法41.8 BLEU刷新记录",
+              "大幅缩短训练时间，架构更简洁易扩展"
+            ],
+            "evidence_ids": [
+              "EV-002",
+              "EV-003"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "Transformer以纯注意力机制取代循环与卷积，构建编码器-解码器架构",
+            "bullets": [
+              "完全基于注意力机制，摒弃循环与卷积结构",
+              "编码器-解码器结构，每层含多头自注意力",
+              "核心为缩放点积注意力（Scaled Dot-Product）",
+              "位置编码替代RNN的序列顺序建模"
+            ],
+            "evidence_ids": [
+              "EV-006",
+              "EV-029"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "Transformer的核心设计取舍：完全摒弃循环结构，纯粹依赖多头注意力机制建模全局依赖",
+            "bullets": [
+              "注意力机制已成为序列建模不可或缺的核心组件",
+              "Transformer完全摒弃RNN循环结构",
+              "多头自注意力建模输入输出的全局依赖",
+              "注意力可跨越任意距离捕捉依赖关系"
+            ],
+            "evidence_ids": [
+              "EV-008",
+              "EV-009"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "以多头注意力配置为实验模型，通过复杂度对比表确立性能分析基线",
+            "bullets": [
+              "多头注意力各头输出拼接后再投影得到最终值",
+              "Table 1列出各层类型的路径长度与序列操作数",
+              "以n(序列长度)、d(维度)界定计算复杂度基线",
+              "复杂度指标用于衡量模型相对于RNN的并行优势"
+            ],
+            "evidence_ids": [
+              "EV-035",
+              "EV-053"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "Transformer架构与注意力机制的核心证据",
+            "bullets": [
+              "完全基于注意力机制，彻底摒弃RNN与CNN结构",
+              "Scaled Dot-Product Attention实现高效并行计算",
+              "Multi-Head Attention并行捕获多子空间依赖关系",
+              "编码器-解码器堆叠结构简洁且可扩展"
+            ],
+            "evidence_ids": [
+              "EV-016",
+              "EV-023"
+            ],
+            "visual_kind": "figure"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "Transformer以纯注意力架构实现翻译SOTA，但位置编码可替代且短序列下复杂度优势有限。",
+            "bullets": [
+              "正弦位置编码与可学习嵌入效果几乎一致",
+              "序列长度远小于维度d时自注意力优势减弱",
+              "翻译质量与训练效率均大幅超越现有模型",
+              "架构简洁，可泛化至更广泛序列任务"
+            ],
+            "evidence_ids": [
+              "EV-061",
+              "EV-068"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "rag",
+      "mode": "single",
+      "trial": 1,
+      "ok": false,
+      "wall_seconds": 81.661,
+      "usage": {
+        "calls": 2,
+        "prompt_tokens": 4734,
+        "completion_tokens": 5427,
+        "total_tokens": 10161
+      },
+      "error": "SlideWriter 生成失败：visual 引用了大纲之外的证据"
+    },
+    {
+      "case_id": "rag",
+      "mode": "multi-parallel",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 41.267,
+      "usage": {
+        "calls": 11,
+        "prompt_tokens": 10332,
+        "completion_tokens": 8652,
+        "total_tokens": 18984
+      },
+      "quality": {
+        "quality_score": 1.0,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 1.0,
+        "citation_coverage": 1.0,
+        "number_grounding": 1.0,
+        "visual_coverage": 0.25,
+        "render_passed": true,
+        "qa_errors": 0,
+        "overflow_slides": 0,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\writer-baseline\\rag\\multi-parallel\\trial-1\\Retrieval-Augmented Generation for Knowledge-Intensive NLP T.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "本文提出检索增强生成（RAG）框架，为大模型引入非参数化外部记忆以解决知识密集型NLP任务",
+            "bullets": [
+              "预训练大模型将知识编码于参数中，但更新与扩展困难",
+              "知识密集型任务（开放问答、事实核查等）需要外部证据",
+              "本文提出RAG：参数记忆+非参数记忆+生成联合微调"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-002"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "预训练语言模型的参数化记忆难以更新且易产生事实幻觉，亟需非参数化知识补充",
+            "bullets": [
+              "大规模预训练模型将事实知识压缩进参数中",
+              "参数化记忆难以增量更新，易产生事实幻觉",
+              "知识密集型任务上纯参数模型性能受限",
+              "需要灵活、可更新的外部知识接入机制"
+            ],
+            "evidence_ids": [
+              "EV-003",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "本文提出RAG，将非参数检索记忆与预训练生成模型统一，突破纯参数记忆在知识密集任务中的天花板",
+            "bullets": [
+              "预训练模型以参数存储知识，微调可达下游SOTA",
+              "纯参数记忆在知识密集任务中存在根本局限",
+              "提出RAG：非参数检索记忆引入生成模型",
+              "通用端到端框架，单阶段微调适配多类任务"
+            ],
+            "evidence_ids": [
+              "EV-006",
+              "EV-007"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "RAG将参数化生成模型与可检索的非参数化记忆相结合，通过端到端微调统一训练检索器与生成器。",
+            "bullets": [
+              "为参数化生成模型外挂非参数化检索记忆",
+              "通用微调框架：检索增强生成（RAG）",
+              "检索文档建模为隐变量，端到端联合优化",
+              "两种变体对隐文档采用不同边缘化策略"
+            ],
+            "evidence_ids": [
+              "EV-022",
+              "EV-028"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "双路边际化策略与联合微调是RAG核心取舍：RAG-Sequence保证文档一致性，RAG-Token支持跨文档生成",
+            "bullets": [
+              "检索器与生成器端到端联合微调，统一优化目标",
+              "RAG-Sequence：整句边际化，倾向选择单一一致文档",
+              "RAG-Token：逐词边际化，允许跨文档拼接生成",
+              "DPR稠密向量检索替代BM25，实现语义级召回",
+              "非参数记忆支持索引热更新，但引入额外推理延迟"
+            ],
+            "evidence_ids": [
+              "EV-005",
+              "EV-008"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "RAG在统一Wikipedia知识源上，跨多类知识密集型任务与参数化及检索基线对比评估",
+            "bullets": [
+              "覆盖多类知识密集型NLP任务",
+              "单一Wikipedia文档库作为非参数知识源",
+              "与参数化模型及专用检索器对比",
+              "涵盖问答、事实验证与生成任务",
+              "代码已开源至HuggingFace平台"
+            ],
+            "evidence_ids": [
+              "EV-024",
+              "EV-026"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "RAG将预训练检索器与BART-large生成器端到端联合微调，验证组合架构在知识密集任务上的有效性。",
+            "bullets": [
+              "检索器与生成器端到端联合微调，非分离训练",
+              "生成器采用BART-large（400M参数seq2seq）",
+              "检索器由Query Encoder + Document Index组成",
+              "预训练初始化显著降低端到端训练门槛"
+            ],
+            "evidence_ids": [
+              "EV-020",
+              "EV-039"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "RAG通过结合参数化与非参数化记忆在知识密集型任务上取得SOTA，但单一Wikipedia语料限制了知识覆盖，未来需探索多源检索与更大规模索引。",
+            "bullets": [
+              "单一Wikipedia语料限制了非参数化记忆的知识覆盖面",
+              "RAG在开放域QA、摘要等任务全面超越纯参数化基线",
+              "参数化+非参数化记忆联合微调是核心方法论贡献",
+              "下一步：多源检索、更大索引规模及推理效率优化"
+            ],
+            "evidence_ids": [
+              "EV-049",
+              "EV-058"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "lora",
+      "mode": "single",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 73.087,
+      "usage": {
+        "calls": 1,
+        "prompt_tokens": 2328,
+        "completion_tokens": 3808,
+        "total_tokens": 6136
+      },
+      "quality": {
+        "quality_score": 1.0,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 1.0,
+        "citation_coverage": 1.0,
+        "number_grounding": 1.0,
+        "visual_coverage": 0.5,
+        "render_passed": true,
+        "qa_errors": 0,
+        "overflow_slides": 0,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\writer-baseline\\lora\\single\\trial-1\\LORA_ LOW-RANK ADAPTATION OF LARGE LAN- GUAGE MODELS.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "大模型少样本学习能力强，但全参微调资源代价高昂",
+            "bullets": [
+              "GPT-3 175B少样本学习已展现非平凡性能",
+              "大模型任务适配面临全参微调的资源瓶颈",
+              "探索低秩参数高效微调的可行路径"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-002"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "现有参数高效方法存在推理延迟或序列长度损失",
+            "bullets": [
+              "Adapter方法增加模型深度导致推理延迟",
+              "前缀调优缩减模型可用序列长度",
+              "低秩子空间假设启发本文参数化设计"
+            ],
+            "evidence_ids": [
+              "EV-003",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "以低秩分解编码参数增量，正交可组合且零推理开销",
+            "bullets": [
+              "将ΔΦ编码为小参数Θ的低秩分解",
+              "LoRA与Prefix-tuning等方法正交可组合",
+              "无需额外推理延迟或序列长度损失"
+            ],
+            "evidence_ids": [
+              "EV-005",
+              "EV-006"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "LoRA是全参微调的广义形式，仅优化权重子集",
+            "bullets": [
+              "直接优化Prompt困难，优化景观非凸",
+              "LoRA为全参微调的广义形式",
+              "仅训练预训练权重子集即可有效适配"
+            ],
+            "evidence_ids": [
+              "EV-007",
+              "EV-010"
+            ],
+            "visual_kind": "figure"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "冻结预训练权重，仅优化低秩增量矩阵",
+            "bullets": [
+              "全参微调：所有参数梯度更新，开销大",
+              "LoRA：冻结W，仅优化低秩A、B",
+              "可训练参数量与模型规模基本解耦"
+            ],
+            "evidence_ids": [
+              "EV-014",
+              "EV-015"
+            ],
+            "visual_kind": "table"
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "设计简洁通用，超参α控制低秩更新幅度",
+            "bullets": [
+              "原理适用于任意稠密层，本文聚焦注意力权重",
+              "超参α为常数，控制低秩增量幅度",
+              "Adam下调整α约等价于调整学习率"
+            ],
+            "evidence_ids": [
+              "EV-008",
+              "EV-009"
+            ],
+            "visual_kind": "table"
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "多基座、多规模验证性能接近全参微调",
+            "bullets": [
+              "在RoBERTa、DeBERTa、GPT-2上全面评估",
+              "扩展至GPT-3 175B规模验证可扩展性",
+              "少样本场景下性能接近全参微调基线"
+            ],
+            "evidence_ids": [
+              "EV-011",
+              "EV-012"
+            ],
+            "visual_kind": "figure"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "低秩适配高效可行，部分对比存在设置差异",
+            "bullets": [
+              "部分基线复用原文数值，实验设置或有差异",
+              "Prefix-layer tuning等变体可进一步探索",
+              "未来可结合多任务与更大规模系统验证"
+            ],
+            "evidence_ids": [
+              "EV-013",
+              "EV-016"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "lora",
+      "mode": "multi-parallel",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 54.882,
+      "usage": {
+        "calls": 11,
+        "prompt_tokens": 10422,
+        "completion_tokens": 8045,
+        "total_tokens": 18467
+      },
+      "quality": {
+        "quality_score": 0.812,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 1.0,
+        "citation_coverage": 1.0,
+        "number_grounding": 0.75,
+        "visual_coverage": 0.375,
+        "render_passed": false,
+        "qa_errors": 1,
+        "overflow_slides": 1,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\writer-baseline\\lora\\multi-parallel\\trial-1\\LORA_ LOW-RANK ADAPTATION OF LARGE LAN- GUAGE MODELS.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "如何以极低额外开销将百亿级预训练大模型高效适配到下游任务",
+            "bullets": [
+              "GPT-3等预训练大模型少样本能力强，但下游适配困难",
+              "全量微调需更新数十亿参数，计算与存储开销极大",
+              "适配器等方法引入额外推理延迟与序列长度限制",
+              "亟需一种高效、低开销的参数适配新方案"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-002"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "现有参数高效微调方法要么引入推理延迟，要么牺牲可用序列长度，难以兼顾效率与容量。",
+            "bullets": [
+              "Adapter方法在层间插入模块，扩展模型深度，引入推理延迟",
+              "前缀/软提示方法占用注意力序列位置，缩短可用上下文长度",
+              "两类主流方法均无法实现推理零开销且不损失序列容量",
+              "灵感来源：模型权重的内在维度远低于参数总量"
+            ],
+            "evidence_ids": [
+              "EV-003",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "LoRA用低秩分解编码参数增量，实现参数高效微调，且与现有适配方法正交可组合",
+            "bullets": [
+              "参数高效：用低秩矩阵Θ编码任务增量ΔΦ",
+              "与prefix-tuning等方法正交，可自由组合",
+              "不增加推理延迟，不占用可用序列长度",
+              "仅训练少量新参数，预训练权重保持冻结"
+            ],
+            "evidence_ids": [
+              "EV-005",
+              "EV-006"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "LoRA通过低秩分解更新权重，规避prompt直接优化的困难，将微调泛化为训练参数子集",
+            "bullets": [
+              "直接优化prompt困难，prefix tuning效果受限",
+              "LoRA引入低秩分解更新权重矩阵",
+              "将全量微调泛化为仅训练参数子集",
+              "冻结预训练权重，仅训练低秩增量"
+            ],
+            "evidence_ids": [
+              "EV-007",
+              "EV-010"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "冻结W仅训练低秩ΔW=BA，可训练参数降至千分之一以下且推理零延迟",
+            "bullets": [
+              "冻结预训练权重 W，仅更新低秩矩阵 A·B",
+              "可训练参数量降低约 10000×（对比全量 FT）",
+              "推理时 BA 合并入 W，零额外延迟",
+              "秩 r 控制表达能力与计算效率的权衡"
+            ],
+            "evidence_ids": [
+              "EV-014",
+              "EV-015"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "实验基于LoRA简洁设计原则，仅对密集层中的特定权重矩阵注入低秩参数，超参数α随初始化缩放以与学习率联动调优。",
+            "bullets": [
+              "评估LoRA对任意密集层的通用适配能力",
+              "仅聚焦部分权重矩阵，控制可训练参数量",
+              "超参数α与学习率按比例联动缩放",
+              "遵循先前工作设置以确保对比公平性"
+            ],
+            "evidence_ids": [
+              "EV-008",
+              "EV-009"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "LoRA在RoBERTa、DeBERTa、GPT-2及GPT-3 175B上均展现出与全量微调相当的下游任务性能",
+            "bullets": [
+              "在RoBERTa、DeBERTa、GPT-2上评估下游任务表现",
+              "扩展验证至GPT-3 175B超大参数规模",
+              "覆盖自然语言理解与生成多类任务基准",
+              "可训练参数仅为全量微调的极小比例"
+            ],
+            "evidence_ids": [
+              "EV-011",
+              "EV-012"
+            ],
+            "visual_kind": "chart"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "LoRA以极低参数量实现接近全量微调的效果，但部分基线数据复用自已有工作，评估存在轻微不完全一致。",
+            "bullets": [
+              "LoRA以万分之一参数量逼近全量微调性能",
+              "部分基线数据复用已有报告，非完全统一实验",
+              "与prefix-tuning等正交方法可组合扩展",
+              "未来需更大规模模型与更多任务验证通用性"
+            ],
+            "evidence_ids": [
+              "EV-013",
+              "EV-016"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    }
+  ]
+}

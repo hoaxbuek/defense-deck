@@ -1,0 +1,691 @@
+{
+  "cases": [
+    "attention",
+    "rag"
+  ],
+  "trials": 1,
+  "model": "qwen3.8-flash-next",
+  "summary": {
+    "multi-serial": {
+      "runs": 2,
+      "failures": 0,
+      "failure_rate": 0.0,
+      "avg_wall_seconds": 139.954,
+      "avg_quality_score": 0.975,
+      "avg_total_tokens": 18322.5,
+      "avg_calls": 11.0
+    },
+    "multi-parallel": {
+      "runs": 2,
+      "failures": 0,
+      "failure_rate": 0.0,
+      "avg_wall_seconds": 50.412,
+      "avg_quality_score": 1.0,
+      "avg_total_tokens": 18342.0,
+      "avg_calls": 11.0
+    }
+  },
+  "consistency": {
+    "content": 0.442,
+    "evidence": 0.969,
+    "structure": 0.875
+  },
+  "results": [
+    {
+      "case_id": "attention",
+      "mode": "multi-serial",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 146.393,
+      "usage": {
+        "calls": 11,
+        "prompt_tokens": 9742,
+        "completion_tokens": 8123,
+        "total_tokens": 17865
+      },
+      "quality": {
+        "quality_score": 0.95,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 0.8,
+        "citation_coverage": 1.0,
+        "number_grounding": 1.0,
+        "visual_coverage": 0.375,
+        "render_passed": true,
+        "qa_errors": 0,
+        "overflow_slides": 0,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\parallel\\attention\\multi-serial\\trial-1\\Attention Is All You Need.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "提出完全基于注意力机制的Transformer架构，从根本上重新定义序列转导范式",
+            "bullets": [
+              "序列转导长期依赖RNN/CNN的复杂编解码结构",
+              "注意力机制已广泛用于序列建模中的依赖捕捉",
+              "核心问题：能否完全用注意力替代循环结构？",
+              "作者来自Google Brain与Google Research团队"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "循环模型按位置逐步计算，并行化困难，难以高效建模长序列依赖",
+            "bullets": [
+              "RNN沿符号位置逐步计算，无法跨位置并行",
+              "位置对齐到计算时间步，生成过程本质顺序化",
+              "逐步传播机制限制了长距离依赖的建模效率"
+            ],
+            "evidence_ids": [
+              "EV-005",
+              "EV-007"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "提出完全基于注意力机制的Transformer架构，摆脱循环与卷积依赖，实现更高并行度与最优翻译性能",
+            "bullets": [
+              "提出完全基于自注意力的Transformer架构",
+              "消除循环与卷积，大幅提升训练并行度",
+              "WMT 2014翻译任务达到当时最优结果",
+              "显著缩短训练时间且具备良好泛化能力"
+            ],
+            "evidence_ids": [
+              "EV-002"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "Transformer以多头自注意力全面取代循环结构，实现编码器-解码器的并行建模",
+            "bullets": [
+              "抛弃RNN/LSTM循环结构，全由自注意力驱动",
+              "编码器与解码器各由N层堆叠组成",
+              "每层含多头自注意力子层+前馈网络",
+              "点积注意力替代传统加性注意力",
+              "正弦位置编码注入序列顺序信息"
+            ],
+            "evidence_ids": [
+              "EV-006",
+              "EV-029"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "以自注意力机制完全替代循环结构，实现全局依赖的并行建模",
+            "bullets": [
+              "注意力机制取代循环，直接建模任意位置的全局依赖",
+              "摒弃RNN顺序计算，所有位置可并行处理",
+              "自注意力通过Q-K-V点积动态分配关注权重",
+              "多头注意力并行捕获不同语义子空间的关联"
+            ],
+            "evidence_ids": [
+              "EV-008",
+              "EV-009"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "以多头注意力为核心模块，通过复杂度对比表量化各架构的计算与并行特性",
+            "bullets": [
+              "多头注意力：各头输出拼接后再次投影得到最终值",
+              "对比表涵盖最大路径长度与每层复杂度",
+              "并行顺序操作数是核心比较维度",
+              "序列长度n与表示维度d为统一参数基准"
+            ],
+            "evidence_ids": [
+              "EV-035",
+              "EV-053"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "Transformer全注意力架构在翻译基准上全面超越现有方法，训练效率大幅提升",
+            "bullets": [
+              "全Transformer架构在翻译基准上全面超越RNN/CNN方法",
+              "Multi-Head Attention并行设计（Figure 2）增强依赖建模",
+              "整体架构（Figure 1）去除循环结构，训练时间大幅缩减",
+              "模型简洁且高度并行，显著优于复杂循环解码方案"
+            ],
+            "evidence_ids": [
+              "EV-016",
+              "EV-023"
+            ],
+            "visual_kind": "figure"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "Transformer以纯注意力实现SOTA翻译，位置编码灵活，但短序列效率优势有限。",
+            "bullets": [
+              "学习式位置嵌入与正弦编码效果几乎一致",
+              "n < d 时自注意力计算效率更优",
+              "纯注意力架构替代RNN成为新范式",
+              "短句翻译场景优势不如长序列显著"
+            ],
+            "evidence_ids": [
+              "EV-061",
+              "EV-068"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "attention",
+      "mode": "multi-parallel",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 44.319,
+      "usage": {
+        "calls": 11,
+        "prompt_tokens": 9742,
+        "completion_tokens": 8185,
+        "total_tokens": 17927
+      },
+      "quality": {
+        "quality_score": 1.0,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 1.0,
+        "citation_coverage": 1.0,
+        "number_grounding": 1.0,
+        "visual_coverage": 0.375,
+        "render_passed": true,
+        "qa_errors": 0,
+        "overflow_slides": 0,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\parallel\\attention\\multi-parallel\\trial-1\\Attention Is All You Need.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "序列转导领域长期由RNN/CNN主导，本文提出纯注意力架构Transformer以替代循环与卷积",
+            "bullets": [
+              "序列转导模型长期依赖RNN/CNN编码-解码架构",
+              "核心问题：注意力能否完全替代循环与卷积",
+              "提出Transformer：纯注意力、无需循环结构",
+              "发表于NIPS 2017，源自Google Brain/Research"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "现有循环模型沿符号位置逐步计算，序列对齐导致无法并行且长程依赖建模受限。",
+            "bullets": [
+              "循环模型按位置逐步计算，天然限制并行性",
+              "位置与计算步骤对齐，长程依赖难以建模",
+              "主流序列转换模型依赖复杂RNN/CNN结构",
+              "NIPS 2017首次提出全注意力架构替代循环"
+            ],
+            "evidence_ids": [
+              "EV-005",
+              "EV-007"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "提出Transformer：完全基于注意力机制的序列转换架构，替代RNN/CNN实现更高并行度与更优翻译质量",
+            "bullets": [
+              "提出纯注意力架构，去除循环与卷积结构",
+              "多头注意力实现并行化，显著缩短训练时间",
+              "WMT14英德翻译达28.4 BLEU，创当时最优",
+              "架构泛化至成分句法分析，验证通用性"
+            ],
+            "evidence_ids": [
+              "EV-002",
+              "EV-003"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "Transformer摒弃循环结构，以自注意力机制实现全并行的编码-解码架构",
+            "bullets": [
+              "编码器与解码器各由N=6层相同结构堆叠",
+              "自注意力替代RNN循环，实现完全并行计算",
+              "多头注意力从不同子空间捕获依赖关系",
+              "位置编码注入序列顺序信息，弥补无循环缺陷"
+            ],
+            "evidence_ids": [
+              "EV-006",
+              "EV-029"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "Transformer 以注意力机制完全替代循环结构，实现全局依赖的直接建模",
+            "bullets": [
+              "注意力机制直接建模任意距离的序列依赖",
+              "Transformer 彻底摒弃循环，仅依赖注意力",
+              "全局依赖建模无需逐步传递，释放并行性",
+              "取舍：放弃序列归纳偏置，需位置编码补偿"
+            ],
+            "evidence_ids": [
+              "EV-008",
+              "EV-009"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "实验配置以多头注意力拼接投影为核心，评估框架基于 Table 1 的多层复杂度对比",
+            "bullets": [
+              "多头注意力各头独立计算后拼接再投影",
+              "Table 1 系统对比各层类型的计算复杂度",
+              "评估维度含最大路径长度与顺序操作数",
+              "n 为序列长度，d 为表示维度"
+            ],
+            "evidence_ids": [
+              "EV-035",
+              "EV-053"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "Transformer编解码器架构与多头注意力结构是模型性能的核心支撑",
+            "bullets": [
+              "Figure 1展示Transformer完整编解码器架构",
+              "编码/解码器各由多层堆叠构成",
+              "Figure 2揭示缩放点积注意力计算方式",
+              "多头注意力并行运行提升表达容量"
+            ],
+            "evidence_ids": [
+              "EV-016",
+              "EV-023"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "Transformer以纯注意力实现SOTA翻译，但自注意力在n≈d时存在复杂度瓶颈，需进一步扩展",
+            "bullets": [
+              "正弦位置编码与可学习嵌入效果几乎一致",
+              "序列长度n接近维度d时计算开销显著增加",
+              "纯注意力范式实现并行训练，超越RNN",
+              "为长序列建模与大模型研究奠定基础"
+            ],
+            "evidence_ids": [
+              "EV-061",
+              "EV-068"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "rag",
+      "mode": "multi-serial",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 133.516,
+      "usage": {
+        "calls": 11,
+        "prompt_tokens": 10332,
+        "completion_tokens": 8448,
+        "total_tokens": 18780
+      },
+      "quality": {
+        "quality_score": 1.0,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 1.0,
+        "citation_coverage": 1.0,
+        "number_grounding": 1.0,
+        "visual_coverage": 0.25,
+        "render_passed": true,
+        "qa_errors": 0,
+        "overflow_slides": 0,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\parallel\\rag\\multi-serial\\trial-1\\Retrieval-Augmented Generation for Knowledge-Intensive NLP T.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "RAG方法为知识密集型NLP任务提供参数化与非参数化记忆的融合范式",
+            "bullets": [
+              "知识密集型任务（开放问答、事实验证）需大量外部知识",
+              "预训练模型参数化记忆难以覆盖长尾事实知识",
+              "核心问题：如何高效将外部知识融入生成过程",
+              "RAG思路：检索非参数化记忆 + 参数化生成联合微调"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-002"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "大型预训练模型仅依赖参数化记忆，难以应对知识密集型任务",
+            "bullets": [
+              "预训练模型将知识编码于参数中，容量有限",
+              "微调后仍难以覆盖开放世界的海量知识",
+              "纯生成模型缺乏可更新的外部知识检索机制",
+              "知识密集型任务需融合参数化与非参数化记忆"
+            ],
+            "evidence_ids": [
+              "EV-003",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "将预训练语言模型的参数化知识与外部检索的非参数化记忆相结合，构建面向知识密集型任务的统一生成框架",
+            "bullets": [
+              "预训练LM将事实知识编码于参数，微调可达SOTA",
+              "纯参数记忆难以更新，缺乏外部知识检索能力",
+              "目标：为生成模型引入非参数化检索记忆",
+              "提出RAG框架：检索器与生成器联合端到端微调"
+            ],
+            "evidence_ids": [
+              "EV-006",
+              "EV-007"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "RAG通过通用微调方法为预训练生成模型赋予非参数化记忆，以隐变量方式实现检索器与生成器的端到端联合训练。",
+            "bullets": [
+              "为参数化生成模型引入非参数化外部记忆",
+              "检索器与生成器端到端联合微调优化",
+              "将检索文档视为隐变量进行边缘化处理",
+              "两种变体：RAG-Sequence与RAG-Token"
+            ],
+            "evidence_ids": [
+              "EV-022",
+              "EV-028"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "RAG联合微调预训练检索器（DPR）与生成器（BART），以维基百科文档为非参数记忆，端到端增强参数化知识。",
+            "bullets": [
+              "检索器采用预训练DPR，查询映射为稠密向量做MIPS检索",
+              "生成器使用预训练seq2seq模型（BART），以检索文档为条件生成",
+              "检索器与生成器端到端联合微调，梯度同步更新",
+              "非参数记忆为维基百科文档集合，如中耳等百科条目",
+              "边际化top-k文档降低噪声，权衡精度与计算开销"
+            ],
+            "evidence_ids": [
+              "EV-005",
+              "EV-008"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "在知识密集型任务上，验证参数化与非参数化记忆结合生成模型的显著优势",
+            "bullets": [
+              "任务：知识密集型NLP（开放域问答 + 生成）",
+              "非参数记忆：单一Wikipedia快照（~5M passages）",
+              "基线对比：纯参数化seq2seq vs RAG",
+              "评价指标：EM / F1 / ROUGE-L 等",
+              "代码开源：集成至 HuggingFace Transformers"
+            ],
+            "evidence_ids": [
+              "EV-024",
+              "EV-026"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "RAG 将预训练检索器与 BART-large 生成器端到端联合微调，在知识密集任务上验证有效",
+            "bullets": [
+              "检索器(Query Encoder+Doc Index)+生成器端到端联合微调",
+              "生成器采用 BART-large，400M 参数的预训练 seq2seq 模型",
+              "结合参数化与非参数化记忆，面向知识密集型任务验证"
+            ],
+            "evidence_ids": [
+              "EV-020",
+              "EV-039"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "RAG 在多种知识密集型任务上验证有效，但非参数知识源目前仅依赖单一 Wikipedia 数据",
+            "bullets": [
+              "非参数知识源仅依赖单一 Wikipedia 数据",
+              "RAG 在多种知识密集型任务上表现优越",
+              "局限：未探索多源知识或更大规模语料",
+              "为知识增强生成提供可复用的通用框架"
+            ],
+            "evidence_ids": [
+              "EV-049",
+              "EV-058"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "rag",
+      "mode": "multi-parallel",
+      "trial": 1,
+      "ok": true,
+      "wall_seconds": 56.505,
+      "usage": {
+        "calls": 11,
+        "prompt_tokens": 10332,
+        "completion_tokens": 8425,
+        "total_tokens": 18757
+      },
+      "quality": {
+        "quality_score": 1.0,
+        "topic_coverage": {
+          "背景": true,
+          "方法": true,
+          "结果": true,
+          "局限": true
+        },
+        "keyword_coverage": 1.0,
+        "citation_coverage": 1.0,
+        "number_grounding": 1.0,
+        "visual_coverage": 0.25,
+        "render_passed": true,
+        "qa_errors": 0,
+        "overflow_slides": 0,
+        "slides": 8,
+        "pptx_path": "var\\benchmarks\\parallel\\rag\\multi-parallel\\trial-1\\Retrieval-Augmented Generation for Knowledge-Intensive NLP T.pptx"
+      },
+      "revisions": [],
+      "signature": {
+        "slides": [
+          {
+            "slide_id": "S01",
+            "title": "研究背景与问题",
+            "key_message": "本文提出检索增强生成（RAG）框架，面向知识密集型NLP任务",
+            "bullets": [
+              "研究领域：面向知识密集型NLP任务",
+              "核心方法：Retrieval-Augmented Generation（RAG）",
+              "核心问题：如何将外部知识有效注入预训练生成模型"
+            ],
+            "evidence_ids": [
+              "EV-001",
+              "EV-002"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S02",
+            "title": "问题与动机",
+            "key_message": "纯参数化模型在知识密集型任务中面临知识固化、更新困难与事实性错误等根本局限",
+            "bullets": [
+              "大规模预训练模型将事实知识固化于参数中",
+              "知识更新需重新训练，成本高昂且不可控",
+              "难以保证生成内容的时效性与事实准确性",
+              "知识密集型任务超出纯参数记忆能力边界"
+            ],
+            "evidence_ids": [
+              "EV-003",
+              "EV-004"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S03",
+            "title": "研究目标与贡献",
+            "key_message": "提出RAG框架，将参数化生成模型与非参数化检索统一，突破纯参数记忆在知识密集型任务上的局限。",
+            "bullets": [
+              "提出RAG：融合预训练生成器与稠密检索器",
+              "设计RAG-Sequence与RAG-Token两种变体",
+              "多个知识密集型NLP任务达到SOTA",
+              "单一Wikipedia语料库即可提供外部知识",
+              "生成文本更具事实性与具体性"
+            ],
+            "evidence_ids": [
+              "EV-006",
+              "EV-007"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S04",
+            "title": "方法框架",
+            "key_message": "RAG通过通用微调为参数化记忆模型引入非参数化记忆，将检索文档视为隐变量实现检索器与生成器的端到端联合优化。",
+            "bullets": [
+              "为预训练参数化记忆模型引入非参数化记忆",
+              "检索器与生成器通过通用微调联合优化",
+              "将检索文档视为隐变量，实现端到端训练",
+              "提出两种模型，以不同方式对隐文档进行边缘化"
+            ],
+            "evidence_ids": [
+              "EV-022",
+              "EV-028"
+            ],
+            "visual_kind": "diagram"
+          },
+          {
+            "slide_id": "S05",
+            "title": "关键设计",
+            "key_message": "RAG 的核心设计：将预训练检索器（Query Encoder + Document Index）与预训练 seq2seq 生成器联合微调，实现参数化记忆与非参数化记忆的端到端结合。",
+            "bullets": [
+              "检索器 + 生成器双模块联合微调",
+              "对检索文档做边缘化而非单文档选择",
+              "非参数化记忆：单一 Wikipedia 文档库",
+              "通用微调范式，无需任务定制架构"
+            ],
+            "evidence_ids": [
+              "EV-005",
+              "EV-008"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S06",
+            "title": "实验设置",
+            "key_message": "实验聚焦知识密集型任务，系统评估参数化与非参数化记忆结合生成的方案，全部实现基于HuggingFace开源框架。",
+            "bullets": [
+              "涵盖多种知识密集型生成任务",
+              "对比参数化与非参数化记忆组合方案",
+              "基于HuggingFace开源实现统一实验",
+              "以人类无法独立完成的任务为基准"
+            ],
+            "evidence_ids": [
+              "EV-024",
+              "EV-026"
+            ],
+            "visual_kind": null
+          },
+          {
+            "slide_id": "S07",
+            "title": "实验结果",
+            "key_message": "RAG将预训练检索器与BART-large生成器端到端联合微调，实现参数化与非参数化记忆的融合",
+            "bullets": [
+              "预训练检索器(Query Encoder+Doc Index)与seq2seq…",
+              "生成器采用BART-large(400M参数)预训练seq2seq Trans…",
+              "端到端微调使检索与生成协同优化，无需单独训练检索器",
+              "Figure 1展示完整pipeline：查询编码→文档检索→条件生成"
+            ],
+            "evidence_ids": [
+              "EV-020",
+              "EV-039"
+            ],
+            "visual_kind": "figure"
+          },
+          {
+            "slide_id": "S08",
+            "title": "局限与结论",
+            "key_message": "RAG在单一Wikipedia知识源上跨多任务验证了有效性，但覆盖面与时效性受限，未来需向多源检索与实时更新演进。",
+            "bullets": [
+              "知识源仅依赖单一Wikipedia快照，覆盖面受限",
+              "RAG在多项知识密集任务上验证了通用性",
+              "参数化+非参数化记忆结合是核心贡献",
+              "未来方向：多源检索、实时更新与推理效率"
+            ],
+            "evidence_ids": [
+              "EV-049",
+              "EV-058"
+            ],
+            "visual_kind": null
+          }
+        ]
+      }
+    }
+  ]
+}

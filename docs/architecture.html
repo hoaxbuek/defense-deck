@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Defense Deck Architecture</title>
+<style>
+  :root {
+    --paper: #f4efe5;
+    --card: #fffdf8;
+    --ink: #22343c;
+    --muted: #6d746f;
+    --line: #d8cdb9;
+    --teal: #0f766e;
+    --teal-soft: #dceee9;
+    --amber: #b45309;
+    --amber-soft: #f6e6cd;
+    --blue: #1d4ed8;
+    --blue-soft: #e3e9fb;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    width: 1600px;
+    min-height: 1120px;
+    background:
+      radial-gradient(circle at 14% 8%, rgba(180, 83, 9, .08), transparent 26%),
+      radial-gradient(circle at 88% 18%, rgba(15, 118, 110, .08), transparent 28%),
+      var(--paper);
+    color: var(--ink);
+    font-family: "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  }
+  .page { padding: 58px 70px 44px; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 36px; }
+  .eyebrow { margin: 0 0 10px; color: var(--teal); font-size: 13px; letter-spacing: .18em; font-weight: 700; }
+  h1 { margin: 0; font-size: 38px; letter-spacing: -.02em; }
+  header p { margin: 10px 0 0; color: var(--muted); font-size: 16px; }
+  .badge {
+    border: 1px solid var(--line); background: rgba(255,255,255,.5);
+    border-radius: 999px; padding: 10px 16px; color: var(--muted); font-size: 13px;
+  }
+  .lane { margin-top: 20px; }
+  .lane-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  .lane-index { font-size: 12px; font-weight: 800; color: var(--teal); letter-spacing: .12em; }
+  .lane-title { font-size: 14px; font-weight: 700; }
+  .lane-note { color: var(--muted); font-size: 12px; }
+  .flow { display: flex; align-items: stretch; gap: 10px; }
+  .arrow { display: flex; align-items: center; color: #9c927f; font-size: 24px; flex: 0 0 28px; justify-content: center; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+    padding: 17px 18px; min-height: 108px; box-shadow: 0 8px 24px rgba(72, 58, 35, .06);
+    position: relative; flex: 1;
+  }
+  .card h3 { margin: 0 0 7px; font-size: 16px; }
+  .card p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+  .card.accent { border-color: #9bcac1; background: linear-gradient(180deg, #f8fffd, var(--teal-soft)); }
+  .card.warn { border-color: #e4c08c; background: linear-gradient(180deg, #fffaf1, var(--amber-soft)); }
+  .card.blue { border-color: #b7c5f3; background: linear-gradient(180deg, #f9fbff, var(--blue-soft)); }
+  .tag {
+    display: inline-block; margin-top: 10px; padding: 4px 8px; border-radius: 7px;
+    background: rgba(255,255,255,.7); border: 1px solid rgba(34,52,60,.12);
+    color: var(--ink); font-size: 11px; font-weight: 700;
+  }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .chip {
+    padding: 5px 8px; border-radius: 8px; background: var(--teal-soft);
+    color: #0b5d56; font-size: 11px; font-weight: 700;
+  }
+  .vertical { display: flex; justify-content: center; height: 28px; align-items: center; color: #9c927f; font-size: 20px; }
+  .vertical span { background: var(--paper); padding: 0 8px; color: var(--muted); font-size: 11px; }
+  .eval {
+    margin-top: 30px; padding: 18px 20px; border: 1px dashed #bfb29a; border-radius: 16px;
+    background: rgba(255,255,255,.38); display: flex; gap: 12px; align-items: center;
+  }
+  .eval strong { font-size: 14px; white-space: nowrap; }
+  .eval .item { font-size: 12px; color: var(--muted); padding-left: 12px; border-left: 1px solid var(--line); }
+  .footer { margin-top: 18px; display: flex; justify-content: space-between; color: #8a8173; font-size: 11px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <p class="eyebrow">DEFENSE DECK / ARCHITECTURE</p>
+      <h1>证据驱动的答辩 PPT 多 Agent 流水线</h1>
+      <p>论文 → 可追溯证据 → 大纲门禁 → 角色分工写作 → 原生渲染 → 截图 QA → 自动修订 → 导出</p>
+    </div>
+    <div class="badge">确定性编排 · 角色分工 · 闭环验收</div>
+  </header>
+
+  <section class="lane">
+    <div class="lane-head"><span class="lane-index">01</span><span class="lane-title">证据层</span><span class="lane-note">先把论文变成可核验的输入</span></div>
+    <div class="flow">
+      <div class="card"><h3>论文 PDF / DOCX</h3><p>支持 arXiv 论文、学位论文和普通 DOCX。</p><span class="tag">本地输入</span></div>
+      <div class="arrow">→</div>
+      <div class="card accent"><h3>EvidenceExtractor</h3><p>文本、页码、章节、引用标记、图表 caption 和 Figure/Table 资产。</p><span class="tag">PyMuPDF / python-docx</span></div>
+      <div class="arrow">→</div>
+      <div class="card"><h3>EvidenceIndex</h3><p>每条证据带 ID、页码、原文、摘要和可选的行列数据。</p><div class="chips"><span class="chip">citation</span><span class="chip">table_rows</span><span class="chip">asset_path</span></div></div>
+    </div>
+  </section>
+
+  <div class="vertical">↓ <span>证据约束大纲</span></div>
+
+  <section class="lane">
+    <div class="lane-head"><span class="lane-index">02</span><span class="lane-title">规划与写作层</span><span class="lane-note">大纲先审批，再进入并行写作</span></div>
+    <div class="flow">
+      <div class="card"><h3>Director</h3><p>生成 8 页答辩叙事：背景、问题、贡献、方法、实验、局限。</p><span class="tag">结构化 Outline</span></div>
+      <div class="arrow">→</div>
+      <div class="card warn"><h3>Outline Gate</h3><p>大纲先由人确认；未批准时拒绝继续生成成稿。</p><span class="tag">GATE-OUTLINE</span></div>
+      <div class="arrow">→</div>
+      <div class="card accent" style="flex:2.15">
+        <h3>Specialist Writer</h3>
+        <p>共享整份叙事摘要，每页只拿自己的证据子集；按 slide_id 合并。</p>
+        <div class="chips"><span class="chip">Text Agent</span><span class="chip">Visual Agent</span><span class="chip">Table Agent</span><span class="chip">ThreadPool</span></div>
+      </div>
+      <div class="arrow">→</div>
+      <div class="card"><h3>SlideAssembler</h3><p>优先把结果表转成原生图表，保留原生表格和论文图片。</p><span class="tag">ChartSpec</span></div>
+    </div>
+  </section>
+
+  <div class="vertical">↓ <span>DeckSpec</span></div>
+
+  <section class="lane">
+    <div class="lane-head"><span class="lane-index">03</span><span class="lane-title">渲染与闭环层</span><span class="lane-note">“生成”不是结束，截图和 QA 才是验收开始</span></div>
+    <div class="flow">
+      <div class="card"><h3>FixedTemplateRenderer</h3><p>固定学术模板、槽位布局、原生表格与 python-pptx 图表。</p><span class="tag">PPTX</span></div>
+      <div class="arrow">→</div>
+      <div class="card"><h3>PowerPoint COM</h3><p>每页导出 PNG，作为布局和可读性的真实证据。</p><span class="tag">Screenshots</span></div>
+      <div class="arrow">→</div>
+      <div class="card blue"><h3>RenderQA</h3><p>文字溢出、页面截图、槽位重叠、画布边界和截图比例。</p><span class="tag">QAReport</span></div>
+      <div class="arrow">→</div>
+      <div class="card warn"><h3>RevisionLoop</h3><p>QA / Examiner 问题定位到具体页，只重写受影响页，再渲染、再验收。</p><span class="tag">最多 3 轮</span></div>
+      <div class="arrow">→</div>
+      <div class="card warn"><h3>Export Gate</h3><p>QA 通过后才批准导出；修订记录随项目状态一起保存。</p><span class="tag">GATE-EXPORT</span></div>
+    </div>
+  </section>
+
+  <div class="eval">
+    <strong>评测 Harness</strong>
+    <span class="item">10 篇合成用例</span>
+    <span class="item">8 篇真实 arXiv</span>
+    <span class="item">内部人工 rubric</span>
+    <span class="item">单 Agent 基线</span>
+    <span class="item">串行 / 并行</span>
+    <span class="item">表格 → 图表基准</span>
+    <span class="item">质量 · 时延 · token</span>
+  </div>
+
+  <div class="footer">
+    <span>项目状态：state_version=2 · 原子 JSON · 文件锁 · 审批持久化</span>
+    <span>核心原则：每条结论有证据，每个页面有渲染回执</span>
+  </div>
+</div>
+</body>
+</html>

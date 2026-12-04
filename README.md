@@ -1,0 +1,599 @@
+# 论文答辩 PPT 多 Agent 骨架
+
+输入论文，生成答辩 PPT、演讲备注、来源映射和预答辩问题。当前已支持论文解析、答辩大纲、逐页内容和固定模板 PPTX 渲染。
+
+## 数据流
+
+```text
+论文 PDF/DOCX
+  → EvidenceExtractor：抽取证据索引
+  → Director：生成 10～12 页答辩大纲
+  → 人工确认大纲
+  → SlideWriter：逐页生成 SlideSpec
+  → DeckRenderer：按模板渲染可编辑 PPTX
+  → DeckReviewer：检查引用、版式、时长和一致性
+  → Examiner：模拟评委提问
+```
+
+核心原则：模型输出结构化数据，渲染器负责排版。不要让模型直接改 PPTX。
+
+## 核心数据结构
+
+- `PaperMeta`：论文题名、作者、学校、语言、页数和关键词
+- `EvidenceItem`：证据 ID、类型、章节、页码、原文、摘要和引用
+- `EvidenceIndex`：证据集合，带唯一 ID 和查询方法
+- `OutlineSlide` / `Outline`：答辩叙事、页面目标、核心结论、证据引用和时长
+- `SlideSpec`：单页标题、要点、视觉建议、备注、引用和版式
+- `DeckSpec`：论文、大纲、单页、设计 token 和布局的完整组合
+- `DesignTokens`：主题色、字体、字号、间距、画布尺寸
+- `LayoutSpec` / `SlotSpec`：页面骨架和标题、正文、图表等槽位
+- `ApprovalGate`：大纲、设计方向、最终导出的人工确认门禁
+- `RenderReceipt` / `SlideReceipt` / `TextFrameReceipt`：实际渲染结果、字体、边界、溢出和截图
+- `QAIssue` / `QAReport`：引用、版式、一致性、时长和内容问题
+- `DefenseQuestion` / `ExaminerReport`：预答辩问题和薄弱点
+- `DeckProject`：贯穿全流程的项目状态
+
+## Web 工作台
+
+不用命令行，直接启动本地页面：
+
+```powershell
+.\.venv\Scripts\defense-deck-web.exe
+```
+
+浏览器打开 `http://127.0.0.1:8765`。页面支持：
+
+- 上传 PDF/DOCX，设置受众、时长、Writer 模式和并行数
+- 异步生成大纲，按阶段显示进度
+- 人工批准大纲后才生成成稿
+- 缺少插图时可选生成概念插图
+- 可选“QA/预答辩自动修订”，问题页重写后重新渲染验收
+- 查看 QA 结果、逐页截图和总览图
+- 下载可编辑 PPTX，最后批准导出
+
+页面使用本地项目目录 `var/web-projects/<project_id>/`，论文和产物不离开本机。真实模型通过 `.env` 的 `LLM_*` 配置接入；勾选“离线规则模式”则不调用模型。
+
+## 架构与运行截图
+
+![Defense Deck 架构](docs/images/architecture.png)
+
+完整可渲染架构源文件见 [`docs/architecture.md`](docs/architecture.md)，视觉版见 [`docs/architecture.html`](docs/architecture.html)。
+
+- Web 工作台：![Web 工作台](docs/screenshots/web-workbench-full.png)
+- 自动修订前后：![自动修订](docs/screenshots/revision-before-after.png)
+- 原生图表页：![原生图表](docs/screenshots/native-chart.png)
+- 成稿总览：![成稿总览](docs/screenshots/deck-contact-sheet.png)
+
+工作台截图来自真实的 Attention 项目；修订截图来自 `--revision-rounds 1` 的渲染回执，左侧是 round-00 的溢出页，右侧是 round-01 通过 QA 的页面。
+
+## 快速开始
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,screenshots]"
+.\.venv\Scripts\python.exe -m defense_deck
+.\.venv\Scripts\python.exe -m defense_deck --json
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --outline --offline
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.docx --outline --json
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --offline
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --offline
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export --examiner --writer-workers 3 --table-ocr
+.\.venv\Scripts\python.exe -m evals.run
+.\.venv\Scripts\python.exe -m evals.compare --case-ids attention,rag,lora
+.\.venv\Scripts\python.exe -m evals.parallel --case-ids attention,rag
+.\.venv\Scripts\python.exe -m evals.chart_benchmark
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+跨进程保存和恢复审批状态：
+
+```powershell
+# 1. 生成大纲并保存项目
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --outline --project .\var\project.json --offline
+
+# 2. 批准大纲（不需要重新解析论文）
+.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --approve-outline
+
+# 3. 从项目恢复并生成单页
+.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --slides --offline
+
+# 4. 渲染、QA、批准导出
+.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --render .\out --qa --approve-export
+```
+
+## 论文解析
+
+`LocalPaperExtractor` 目前支持 PDF 和 DOCX：
+
+- PDF 使用 PyMuPDF，保留页码、章节和引用标记
+- DOCX 使用 python-docx，使用段落/表格位置作为 `locator`
+- 尝试识别标题、作者、学校、学位、关键词
+- 按章节和关键词分类为背景、问题、方法、结果、图表、局限、贡献
+- 提取图表标题、数字引用和摘要；图表 caption 完整保留（360 字内），正文摘要保持 180 字
+- 从 PDF 裁剪 Figure/Table 区域并保存为 PNG 资产
+- 无框线表格使用文本块间距回退裁剪
+- `--table-ocr` 可用视觉模型把表格图片转成行列数据
+- 扫描版 PDF 没有文本层时会给出警告
+
+当前是规则抽取，不调用模型；它负责把论文变成可追踪的 `EvidenceIndex`，后续 Director 再决定哪些证据进入 PPT。
+
+## Director 大纲生成
+
+Director 有两种实现：
+
+- `HeuristicDirector`：不调用模型，按背景、问题、贡献、方法、实验、结果、局限生成 8 页大纲，用于离线演示
+- `OpenAICompatibleDirector`：调用 OpenAI 兼容接口，要求模型只引用给定 `evidence_id`，输出 6～12 页 JSON 大纲
+
+两种实现都会经过同一套校验：
+
+- 页面 ID 唯一
+- 页面时长总和不超过目标时长
+- 引用的证据必须存在于 `EvidenceIndex`
+- 模型输出不合法时自动重试一次
+
+配置真实模型：
+
+```text
+LLM_API_KEY=你的密钥
+LLM_BASE_URL=https://你的兼容网关/v1
+LLM_MODEL=模型名
+LLM_TIMEOUT=120
+```
+
+不配置时自动使用离线大纲。`--offline` 可以强制离线。
+
+```powershell
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --outline
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --outline --offline
+```
+
+## 审批门禁
+
+当前有两个门禁：
+
+- `GATE-OUTLINE`：确认答辩大纲，未批准不能进入 SlideWriter
+- `GATE-EXPORT`：QA 通过后批准最终导出，未批准项目停留在 `RENDERED`
+
+使用方式：
+
+```powershell
+# 未审批会被拦截
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides
+
+# 批准大纲
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline
+
+# QA 通过后批准导出
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export
+```
+
+`--approver` 可以指定审批人。审批状态通过 `--project` 持久化到 JSON，下一次命令会恢复证据、大纲、单页、渲染回执、QA 和门禁状态。
+
+## 项目状态持久化
+
+`ProjectStore` 使用原子写入和跨进程文件锁保存 `DeckProject`：
+
+- 项目文件包含论文元数据、证据、大纲、单页、渲染回执、QA 和 `approvals`
+- 文件格式带 `state_version` 信封，当前版本为 2
+- 旧的裸 `DeckProject` JSON 会按版本 1 自动加载和迁移
+- 高于当前版本的文件会拒绝加载，避免旧程序误写新结构
+- 保存时使用同目录 `.lock` 文件和 `os.replace`，避免并发写和半份 JSON
+- 默认锁等待 5 秒，超时抛出 `TimeoutError`
+- 项目路径由 `--project` 指定，不指定时保持原来的单次运行模式
+- 项目文件不包含 API Key 或访问令牌
+
+```json
+{
+  "state_version": 2,
+  "project": {
+    "paper": {},
+    "approvals": []
+  }
+}
+```
+
+```powershell
+# 从已有项目查看状态
+.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json
+
+# 单独批准大纲
+.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --approve-outline
+
+# QA 通过后单独批准导出
+.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --approve-export
+```
+
+## SlideWriter 逐页内容
+
+SlideWriter 把 `Outline` 转成逐页 `SlideSpec`：
+
+- 保持大纲的页面顺序和 `slide_id`
+- 只能引用大纲为该页分配的证据
+- 生成 2～5 条要点和演讲备注
+- 根据 `SlideLayout` 从 `LayoutSpec` 中选择 `layout_id`
+- 视觉建议可以引用同一页的证据
+- 模型输出不合法时自动重试一次
+
+```powershell
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --offline
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline
+```
+
+示例输出：
+
+```text
+论文：临时测试论文
+Director：HeuristicDirector
+SlideWriter：HeuristicSlideWriter
+大纲：8 页
+单页：8 页
+S01 研究背景与问题｜1 条要点｜引用：无
+S02 问题与动机｜1 条要点｜引用：无
+...
+```
+
+### 并行 SlideWriter
+
+大纲一旦确认，各页写作彼此独立，可以并行：
+
+- `--writer-workers 3`：最多 3 个任务同时执行
+- `--writer-workers 1`：保持串行
+- 每页仍只拿到自己的证据子集和整份叙事摘要
+- 结果按 `slide_id` 和角色合并，页面顺序不变
+- 大纲审批、渲染和 QA 仍然串行
+
+默认使用 `--writer-mode specialist`，按页面条件拆分三个专业 Agent：
+
+```text
+SlideWriterOrchestrator
+  ├─ TextAgent：每页运行，负责标题、要点、备注
+  ├─ VisualAgent：只有图片/示意图页面运行
+  └─ TableAgent：只有表格页面运行，复用 TableReader
+        ↓
+SlideAssembler：确定性合并为 SlideSpec
+```
+
+- `--writer-mode unified`：保留原来的单 Writer 模式
+- `--writer-mode specialist`：Text/Visual/Table 条件并行
+- Visual 有现成 Figure 资产时不再调用模型
+- Table 有 `table_rows` 时不再 OCR
+- 所有角色共用同一个线程池和并发上限
+
+```powershell
+.\.venv\Scripts\python.exe -m defense_deck `
+  --project .\var\project.json `
+  --slides `
+  --writer-mode specialist `
+  --writer-workers 3
+```
+
+真实模型并发可能触发供应商限流；失败时会报告具体角色和 `slide_id`。离线版使用规则 TextAgent，不走模型并发。
+
+## Examiner 预答辩
+
+`HeuristicExaminer` 会针对方法、结果、局限、贡献和复现能力生成 5 个问题，并标出相关页面、证据和回答要点；`OpenAICompatibleExaminer` 使用兼容接口生成 5-8 个问题。两者都会校验：
+
+- 问题引用的页面必须存在
+- 证据 ID 必须存在于 `EvidenceIndex`
+- 问题 ID 唯一
+- 模型输出不合法时自动重试一次
+
+```powershell
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --examiner --offline
+```
+
+预答辩结果会保存到项目 JSON 的 `examiner` 字段，渲染和 QA 不会覆盖它。
+
+## 固定模板渲染器
+
+`FixedTemplateRenderer` 使用 `python-pptx` 生成 16:9 原生 PPTX：
+
+- 按 `LayoutSpec` 槽位绘制标题、正文、双栏、图表占位和页脚
+- 使用 `DesignTokens` 的颜色、字体、字号和间距
+- 写入演讲备注
+- 有 `asset_path` 时把 PDF 图表资产等比放入视觉槽位
+- 没有资产时回退为占位框
+- 为每个文本框返回 `TextFrameReceipt`
+- 估算文字所需高度并标记溢出
+- 没有显式布局时自动使用默认学术布局
+
+```powershell
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --offline
+.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export --offline
+```
+
+输出包含 `out\<论文标题>.pptx`，终端会显示溢出页数。
+
+### 原生可编辑表格
+
+启用 `--table-ocr` 后：
+
+1. `TableReader` 把裁剪出的表格 PNG 交给视觉模型
+2. 模型返回 `rows` JSON，服务端校验行列数并补空单元格
+3. `VisualSpec.table_rows` 写入项目状态
+4. Renderer 用 `python-pptx` 创建原生表格，而不是贴图
+5. 多列表格自动缩小字号；列数 ≥10 时使用 7pt
+
+没有 `table_rows` 时仍回退为表格图片。原生表格可继续在 PowerPoint 中编辑，但 20 行 × 13 列的密集表格投影可读性有限，后续应拆页或切换横版布局。
+
+### 原生图表生成
+
+数字型结果页不再交给图片模型，而是从表格行数据生成 PowerPoint 原生图表：
+
+```text
+TableResult.rows
+  → NativeChartPlanner 识别结果页和数字列
+  → ChartSpec
+  → python-pptx add_chart
+```
+
+触发条件：
+
+- 页面标题包含“结果/实验/性能/对比/评估”等关键词
+- 表格行数 3-13
+- 至少一个数字列覆盖 60% 以上的行
+- 支持双层表头，合并单元格的空顶层指标名向右补齐
+- 只选同一指标组的最多两个数字列，避免把 BLEU 和参数量等不同量纲画进同一张图
+- 超过 8 类时使用横向条形图，否则使用柱状图
+
+复杂公式表、密集消融表和无法解析为数字的表格继续使用原生表格。生图只允许 `diagram` 概念示意图，`chart` 和 `table` 不再交给图片模型。
+
+### 图片 Agent 生图
+
+VisualAgent 默认优先使用论文已有 Figure；只有缺少 **概念示意图（diagram）** 且显式启用生图时才调用图片模型。`chart` 和 `table` 一律走原生图表/表格，不生成图片：
+
+```text
+VisualAgent 判断需要插图
+  → 生成插图描述
+  → ImageGenerator 调用 /images/generations
+  → 保存到项目 assets/generated/
+  → 写入 VisualSpec.asset_path
+```
+
+配置：
+
+```text
+IMAGE_MODEL=图片模型名
+IMAGE_BASE_URL=https://你的兼容网关/v1
+IMAGE_API_KEY=你的密钥
+```
+
+`IMAGE_BASE_URL` 和 `IMAGE_API_KEY` 缺省时回退到 `LLM_BASE_URL` 和 `LLM_API_KEY`。使用 `--generate-images` 或网页勾选“缺少插图时生成图片”开启；该功能仅支持 specialist Writer，离线模式不可用。
+
+## 自动修订闭环
+
+`RevisionLoop` 把 QA 阻塞问题或高难度预答辩问题映射到具体页面，只重写受影响的页，再重新渲染和验收；最多 3 轮，保留最优版本。
+
+```powershell
+# 离线规则修订：适合演示闭环和测试
+.\.venv\Scripts\python.exe -m defense_deck `
+  --project .\var\project.json `
+  --render .\out --qa --revision-rounds 1 --offline
+```
+
+- QA 有阻塞问题：优先按 QA 问题修订
+- QA 通过但预答辩有 HARD 问题：按 Examiner 关注点修订
+- 每轮输出独立的 `round-NN` 目录和截图
+- 修订记录写入项目的 `revisions` 字段，Web 工作台勾选“QA/预答辩自动修订”即可启用
+
+## 截图回流 QA
+
+启用 `--qa` 后：
+
+1. PowerPoint COM 独立实例把每页导出为 `out\screenshots\slide-XX.png`（需要 Windows、PowerPoint 和 `screenshots` 依赖）
+2. `RenderQA` 结合截图和 `RenderReceipt` 检查：
+   - 文字溢出
+   - 文本框重叠
+   - 槽位超出画布
+   - 截图缺失或无法读取
+   - 页面几乎空白
+   - 内容贴近边缘，可能被裁切
+   - 截图宽高比异常
+3. QA 有阻塞问题时，项目停留在 `RENDERED`，不会标记为 `REVIEWED`
+
+当前截图检查是确定性图像检查，不调用视觉模型；图表和图片仍使用固定占位框。
+
+## 评测集
+
+`evals/` 包含 10 个合成论文场景，覆盖多 Agent、RAG、代码生成、时间序列、推荐、安全、数据库、机器人、边缘推理和 HCI。
+
+```powershell
+.\.venv\Scripts\python.exe -m evals.run `
+  --output .\var\eval-output `
+  --report .\var\eval-report.json `
+  --markdown .\var\eval-report.md
+```
+
+每个用例跑完整链路：
+
+```text
+证据 → HeuristicDirector → HeuristicSlideWriter
+     → FixedTemplateRenderer → RenderQA
+     → HeuristicExaminer
+```
+
+报告包含：
+
+- 通过率和平均页数
+- 预答辩问题数
+- 引用覆盖率
+- QA 阻塞问题
+- 文字溢出页数
+
+当前 10 个合成用例全部通过；它们用于回归评测，不代表真实论文分布。
+
+## 真实论文评测
+
+`evals/real.py` 使用 8 篇公开 arXiv 论文，首次运行会下载 PDF 并缓存抽取后的 `EvidenceIndex`，之后离线复用：
+
+- Attention Is All You Need
+- RAG
+- ReAct
+- LoRA
+- DPO
+- FlashAttention
+- Self-RAG
+- Toolformer
+
+```powershell
+.\.venv\Scripts\python.exe -m evals.real `
+  --output .\var\real-eval\output `
+  --cache .\var\real-eval\cache `
+  --papers .\var\real-eval\papers `
+  --report .\var\real-eval\report.json `
+  --markdown .\var\real-eval\report.md
+```
+
+实测结果：
+
+```text
+真实论文 8 篇，结构通过 8，通过率 100.0%
+Average keyword coverage: 80% - 100%
+引用覆盖率：100%
+内部人工初评：8 篇，平均加权总分 2.55/5，通过 0/8
+```
+
+这组数字故意同时保留：**结构通过不等于答辩质量通过**。当前真实评测使用离线规则 Writer，人工初评暴露了原文摘录、图表占位和可读性问题；人工评分人是“内部初评（AI 辅助）”，不是外部评委。原始报告见 [`docs/results/real-eval.md`](docs/results/real-eval.md)，评分表见 [`docs/results/human-score.xlsx`](docs/results/human-score.xlsx)。
+
+PDF、抽取缓存和 PPTX 都在 `var/real-eval/`，不会提交到仓库。
+
+人工评分表位于 `var/real-eval/human-score.xlsx`，已预填 8 篇论文的自动指标和 1-5 分数据验证；填写完成后可在“汇总”页查看平均分和通过数。
+
+把填好的人工评分接回流水线：
+
+```powershell
+.\.venv\Scripts\python.exe -m evals.real `
+  --human-scores .\var\real-eval\human-score.xlsx `
+  --cache .\var\real-eval\cache `
+  --papers .\var\real-eval\papers `
+  --report .\var\real-eval\report.json `
+  --markdown .\var\real-eval\report.md
+```
+
+流水线会：
+
+- 读取 `评分表` 的 J-N 列
+- 校验分数为 1-5 且五项齐全
+- 重新计算加权总分和通过/需修改结论
+- 按论文 ID 合并到自动评测结果
+- 在 JSON/Markdown 报告中增加人工评分汇总
+
+人工评分不完整会直接报错并列出缺失论文 ID。
+
+### 单 Agent 基线
+
+`evals/compare.py` 用同一份证据、同一大纲和同一个模型对比统一 Writer 与专业 Writer。3 篇真实论文的当前结果：
+
+| 模式 | 失败率 | 成功运行平均时延 | 成功运行质量分 | 失败计零质量分 | 平均 token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 单 Agent（1 次调用） | 33% | 52.09s | 0.975 | 0.650 | 5,042 |
+| 多角色并行（11 次调用） | 0% | 48.58s | 0.937 | 0.937 | 18,298 |
+
+结论：多角色不是“免费更好”；它的价值在失败率和长 deck 稳定性，代价是约 3.6 倍 token。完整明细见 [`docs/results/writer-baseline.md`](docs/results/writer-baseline.md)。
+
+### 串行 vs 并行 Writer
+
+`evals/parallel.py` 对同一批页面比较 `parallel_workers=1` 和 `3`，同时记录 wall time、失败率和输出一致性。
+
+2 篇真实论文的当前结果：串行 139.95s，3 Worker 50.41s，**2.78x 加速**；失败率均为 0；证据一致性 0.969，结构一致率 0.875。
+
+### 表格 → 图表基准
+
+`evals/chart_benchmark.py` 用 8 个带预期字段的表格样例检查双层表头、稀疏值、密集表、非结果页和图表类型。当前 8/8 通过；详见 [`docs/results/chart-benchmark.md`](docs/results/chart-benchmark.md)。
+
+## 目录
+
+```text
+src/defense_deck/
+  __init__.py              对外公共 API
+  __main__.py              python -m defense_deck 入口
+  app/
+    cli.py                 命令行与阶段编排
+    web.py                 FastAPI 工作台和异步任务
+    web/                   上传、大纲审批、截图和 PPTX 页面
+  domain/
+    models.py              证据、大纲、单页、回执、QA 和预答辩模型
+  agents/
+    director.py            Director
+    slide_writer.py        统一 Writer 与专业 Writer 工厂
+    slide_agents.py        Text/Visual/Table Agent、Assembler、条件并行
+    table_reader.py        表格图片视觉转录
+    image_generator.py     可选图片生成接口
+    examiner.py            Examiner
+    revision.py            QA/Examiner 驱动的页面修订循环
+  extraction/
+    paper.py               PDF/DOCX 解析、证据和图表资产抽取
+  rendering/
+    layouts.py             学术布局与槽位
+    charts.py              表格行 → 原生图表规格
+    renderer.py            PPTX、图表和原生表格渲染
+    screenshots.py         PowerPoint COM 截图导出
+    qa.py                  渲染回执与截图 QA
+  workflow/
+    approvals.py           大纲/导出审批门禁
+    pipeline.py            可注入 Agent 的流程骨架
+    ports.py               阶段接口协议
+    store.py               原子 JSON、文件锁、state_version 迁移
+  llm/
+    chat.py                OpenAI 兼容文本/视觉请求
+    usage.py               token/调用计量
+    env.py                 模型超时配置
+  fixtures/
+    demo.py                离线示例项目
+evals/
+  cases.py                 10 个合成论文评测场景
+  run.py                   合成评测执行器和报告
+  real_cases.py            8 篇 arXiv 论文来源和预期关键词
+  real.py                  真实论文下载、缓存和评测
+  human.py                 人工评分读取、校验和合并
+  compare.py               单 Agent vs 多角色 Writer
+  parallel.py              串行 vs 并行 Writer
+  chart_benchmark.py       表格→图表抽取基准
+docs/
+  architecture.html        架构图源文件
+  images/                  架构图和评分图
+  screenshots/             Web / 修订 / 原生图表截图
+  results/                 可提交的评测报告和评分表
+tests/
+  test_models.py
+  test_pipeline.py
+  test_extractors.py
+  test_directors.py
+  test_examiners.py
+  test_design_models.py
+  test_writers.py
+  test_slide_agents.py
+  test_renderer.py
+  test_render_qa.py
+  test_store.py
+  test_eval_suite.py
+  test_human_scores.py
+  test_table_reader.py
+  test_image_generator.py
+  test_charts.py
+  test_revision.py
+  test_usage.py
+  test_web_api.py
+```
+
+## 当前边界
+
+- 已有 PDF/DOCX 解析、大纲、逐页内容、固定模板渲染、截图 QA、审批门禁、持久化、文件锁、Examiner、10 个合成用例和 8 篇真实论文评测
+- 已接入页级并行 SlideWriter、Text/Visual/Table 专业 Agent 和 QA/Examiner 驱动的自动修订
+- 已有 3 篇单 Agent 基线、2 篇串并行和 8 个表格→图表样例的量化报告；样本仍偏小
+- 项目状态是单用户本地 JSON，没有数据库、多用户权限或分布式锁
+- 截图 QA 是确定性图像检查，不调用视觉模型；还没有字体回退检测
+- PDF Figure/Table 已作为 PNG 资产入页；`--table-ocr` 可把表格升级为原生可编辑表格
+- VisualAgent 支持可选生图，但需要单独配置 `IMAGE_MODEL`
+- 结果型表格可生成原生柱状/条形图；密集表格拆页、复杂图表和公式仍待优化
+- 人工评分表已填内部初评，但 8 篇真实评测使用离线规则 Writer，不能替代外部评委
+- 还没有模板填充、编辑已有 PPTX 和 PPT Master 可选后端
+
+## 下一步
+
+1. 用外部评审填一轮真正的人工评分，并扩大到 10 篇以上
+2. 为密集原生表格做拆页、横版和字号策略
+3. 实现视觉模型 QA、字体回退检测和更多图表类型
+4. 把表格→图表基准扩展到真实 PDF 表格 OCR 的字形准确率
+5. 实现模板填充、编辑已有 PPTX 或 PPT Master 可选后端

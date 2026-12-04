@@ -1,0 +1,476 @@
+from enum import Enum
+
+from pydantic import BaseModel, Field, model_validator
+
+
+class EvidenceKind(str, Enum):
+    BACKGROUND = "background"
+    PROBLEM = "problem"
+    METHOD = "method"
+    RESULT = "result"
+    FIGURE = "figure"
+    TABLE = "table"
+    LIMITATION = "limitation"
+    CONTRIBUTION = "contribution"
+    OTHER = "other"
+
+
+class SlideLayout(str, Enum):
+    TITLE = "title"
+    BULLETS = "bullets"
+    TWO_COLUMN = "two_column"
+    FIGURE = "figure"
+    TABLE = "table"
+    TIMELINE = "timeline"
+    SUMMARY = "summary"
+
+
+class VisualKind(str, Enum):
+    FIGURE = "figure"
+    TABLE = "table"
+    CHART = "chart"
+    DIAGRAM = "diagram"
+
+
+class QACategory(str, Enum):
+    EVIDENCE = "evidence"
+    LAYOUT = "layout"
+    CONSISTENCY = "consistency"
+    DURATION = "duration"
+    CONTENT = "content"
+    RENDER = "render"
+
+
+class IssueSeverity(str, Enum):
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+class QuestionDifficulty(str, Enum):
+    EASY = "easy"
+    MEDIUM = "medium"
+    HARD = "hard"
+
+
+class ProjectStage(str, Enum):
+    DRAFT = "draft"
+    EVIDENCE_READY = "evidence_ready"
+    OUTLINE_READY = "outline_ready"
+    DECK_READY = "deck_ready"
+    RENDERED = "rendered"
+    REVIEWED = "reviewed"
+
+
+class ApprovalStatus(str, Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
+class SlotKind(str, Enum):
+    TEXT = "text"
+    BULLETS = "bullets"
+    IMAGE = "image"
+    CHART = "chart"
+    TABLE = "table"
+    FOOTER = "footer"
+
+
+class PaperMeta(BaseModel):
+    title: str = Field(min_length=1)
+    authors: list[str] = Field(default_factory=list)
+    institution: str = ""
+    degree: str = ""
+    language: str = "zh"
+    source_name: str = ""
+    page_count: int | None = Field(default=None, ge=1)
+    keywords: list[str] = Field(default_factory=list)
+
+
+class EvidenceItem(BaseModel):
+    evidence_id: str = Field(pattern=r"^EV-\d{3,}$")
+    kind: EvidenceKind
+    section: str
+    page: int | None = Field(default=None, ge=1)
+    locator: str = ""
+    quote: str = Field(min_length=1)
+    summary: str = ""
+    citation: str = ""
+    figure_label: str | None = None
+    asset_path: str | None = None
+    table_rows: list[list[str]] | None = None
+
+
+class EvidenceIndex(BaseModel):
+    paper: PaperMeta
+    items: list[EvidenceItem] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> "EvidenceIndex":
+        ids = [item.evidence_id for item in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("证据 ID 不能重复")
+        return self
+
+    @property
+    def ids(self) -> set[str]:
+        return {item.evidence_id for item in self.items}
+
+    def get(self, evidence_id: str) -> EvidenceItem:
+        for item in self.items:
+            if item.evidence_id == evidence_id:
+                return item
+        raise KeyError(f"不存在的证据：{evidence_id}")
+
+    def require(self, evidence_ids: list[str]) -> list[EvidenceItem]:
+        return [self.get(evidence_id) for evidence_id in evidence_ids]
+
+    def by_kind(self, kind: EvidenceKind) -> list[EvidenceItem]:
+        return [item for item in self.items if item.kind == kind]
+
+
+class OutlineSlide(BaseModel):
+    slide_id: str = Field(pattern=r"^S\d{2}$")
+    title: str = Field(min_length=1)
+    objective: str = Field(min_length=1)
+    key_message: str = Field(min_length=1)
+    evidence_ids: list[str] = Field(default_factory=list)
+    duration_seconds: int = Field(gt=0)
+    layout: SlideLayout = SlideLayout.BULLETS
+
+
+class Outline(BaseModel):
+    audience: str = "答辩委员会"
+    target_duration_seconds: int = Field(default=900, gt=0)
+    slides: list[OutlineSlide]
+
+    @model_validator(mode="after")
+    def _validate_slides(self) -> "Outline":
+        ids = [slide.slide_id for slide in self.slides]
+        if len(ids) != len(set(ids)):
+            raise ValueError("页面 ID 不能重复")
+        total = sum(slide.duration_seconds for slide in self.slides)
+        if total > self.target_duration_seconds:
+            raise ValueError("页面时长总和不能超过目标时长")
+        return self
+
+    @property
+    def total_duration_seconds(self) -> int:
+        return sum(slide.duration_seconds for slide in self.slides)
+
+    def validate_evidence(self, index: EvidenceIndex) -> None:
+        for slide in self.slides:
+            for evidence_id in slide.evidence_ids:
+                if evidence_id not in index.ids:
+                    raise ValueError(
+                        f"幻灯片 {slide.slide_id} 引用了不存在的证据 {evidence_id}"
+                    )
+
+
+class ChartSeries(BaseModel):
+    name: str = Field(min_length=1)
+    values: list[float]
+
+
+class ChartSpec(BaseModel):
+    chart_type: str = "bar"
+    title: str = Field(min_length=1)
+    categories: list[str] = Field(min_length=1)
+    series: list[ChartSeries] = Field(min_length=1)
+
+
+class VisualSpec(BaseModel):
+    kind: VisualKind
+    description: str = Field(min_length=1)
+    evidence_id: str | None = None
+    asset_path: str | None = None
+    table_rows: list[list[str]] | None = None
+    chart: ChartSpec | None = None
+
+
+class DesignTokens(BaseModel):
+    theme_name: str = "academic"
+    primary_color: str = Field(default="#1F4E79", pattern=r"^#[0-9A-Fa-f]{6}$")
+    secondary_color: str = Field(default="#2E75B6", pattern=r"^#[0-9A-Fa-f]{6}$")
+    accent_color: str = Field(default="#C55A11", pattern=r"^#[0-9A-Fa-f]{6}$")
+    background_color: str = Field(default="#FFFFFF", pattern=r"^#[0-9A-Fa-f]{6}$")
+    text_color: str = Field(default="#1F2937", pattern=r"^#[0-9A-Fa-f]{6}$")
+    muted_text_color: str = Field(default="#6B7280", pattern=r"^#[0-9A-Fa-f]{6}$")
+    title_font: str = "Microsoft YaHei"
+    body_font: str = "Microsoft YaHei"
+    title_size_pt: float = Field(default=30, gt=0)
+    body_size_pt: float = Field(default=18, gt=0)
+    caption_size_pt: float = Field(default=12, gt=0)
+    margin_pt: float = Field(default=40, ge=0)
+    gutter_pt: float = Field(default=16, ge=0)
+    corner_radius_pt: float = Field(default=0, ge=0)
+    line_spacing: float = Field(default=1.2, gt=0)
+    slide_width_pt: float = Field(default=960, gt=0)
+    slide_height_pt: float = Field(default=540, gt=0)
+
+
+class SlotSpec(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    kind: SlotKind
+    x_pt: float = Field(ge=0)
+    y_pt: float = Field(ge=0)
+    width_pt: float = Field(gt=0)
+    height_pt: float = Field(gt=0)
+    max_chars: int | None = Field(default=None, gt=0)
+
+
+class LayoutSpec(BaseModel):
+    layout_id: str = Field(pattern=r"^L\d{2}$")
+    name: str = Field(min_length=1)
+    kind: SlideLayout
+    slots: list[SlotSpec] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_slots(self) -> "LayoutSpec":
+        names = [slot.name for slot in self.slots]
+        if len(names) != len(set(names)):
+            raise ValueError("布局槽位名称不能重复")
+        return self
+
+
+class TextFrameReceipt(BaseModel):
+    slot_name: str = Field(min_length=1)
+    text: str
+    x_pt: float = Field(ge=0)
+    y_pt: float = Field(ge=0)
+    width_pt: float = Field(gt=0)
+    height_pt: float = Field(gt=0)
+    font_name: str = Field(min_length=1)
+    font_size_pt: float = Field(gt=0)
+    required_height_pt: float | None = Field(default=None, ge=0)
+    overflow: bool = False
+    fallback_font: bool = False
+
+
+class SlideReceipt(BaseModel):
+    slide_id: str = Field(pattern=r"^S\d{2}$")
+    image_path: str = ""
+    layout_id: str | None = None
+    text_frames: list[TextFrameReceipt] = Field(default_factory=list)
+    visuals: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+    @property
+    def overflow(self) -> bool:
+        return any(frame.overflow for frame in self.text_frames)
+
+
+class RenderReceipt(BaseModel):
+    renderer: str = Field(min_length=1)
+    pptx_path: str = Field(min_length=1)
+    slide_count: int = Field(ge=1)
+    slides: list[SlideReceipt] = Field(min_length=1)
+    duration_seconds: float | None = Field(default=None, ge=0)
+    warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_slides(self) -> "RenderReceipt":
+        ids = [slide.slide_id for slide in self.slides]
+        if len(ids) != len(set(ids)):
+            raise ValueError("渲染回执的页面 ID 不能重复")
+        if self.slide_count != len(self.slides):
+            raise ValueError("slide_count 必须与渲染页面数一致")
+        return self
+
+    @property
+    def overflow_slides(self) -> list[SlideReceipt]:
+        return [slide for slide in self.slides if slide.overflow]
+
+    @property
+    def passed(self) -> bool:
+        return not self.overflow_slides and not any(
+            slide.errors for slide in self.slides
+        )
+
+
+class SlideSpec(BaseModel):
+    slide_id: str = Field(pattern=r"^S\d{2}$")
+    title: str = Field(min_length=1)
+    key_message: str = Field(min_length=1)
+    bullets: list[str] = Field(default_factory=list)
+    visual: VisualSpec | None = None
+    speaker_notes: str = ""
+    evidence_ids: list[str] = Field(default_factory=list)
+    citation_labels: list[str] = Field(default_factory=list)
+    layout: SlideLayout = SlideLayout.BULLETS
+    layout_id: str | None = None
+
+
+class DeckSpec(BaseModel):
+    paper: PaperMeta
+    outline: Outline
+    slides: list[SlideSpec]
+    design: DesignTokens = Field(default_factory=DesignTokens)
+    layouts: list[LayoutSpec] = Field(default_factory=list)
+    theme: str = "academic"
+
+    @model_validator(mode="after")
+    def _unique_slides(self) -> "DeckSpec":
+        ids = [slide.slide_id for slide in self.slides]
+        if len(ids) != len(set(ids)):
+            raise ValueError("单页 ID 不能重复")
+        layout_ids = [layout.layout_id for layout in self.layouts]
+        if len(layout_ids) != len(set(layout_ids)):
+            raise ValueError("布局 ID 不能重复")
+        return self
+
+    def validate_outline(self) -> None:
+        expected = [slide.slide_id for slide in self.outline.slides]
+        actual = [slide.slide_id for slide in self.slides]
+        if actual != expected:
+            raise ValueError("单页必须与大纲的页面顺序一致")
+
+    def validate_layouts(self) -> None:
+        layout_ids = {layout.layout_id for layout in self.layouts}
+        for slide in self.slides:
+            if slide.layout_id and slide.layout_id not in layout_ids:
+                raise ValueError(
+                    f"幻灯片 {slide.slide_id} 引用了不存在的布局 {slide.layout_id}"
+                )
+
+    def validate_evidence(self, index: EvidenceIndex) -> None:
+        self.outline.validate_evidence(index)
+        for slide in self.slides:
+            index.require(slide.evidence_ids)
+            if slide.visual and slide.visual.evidence_id:
+                index.require([slide.visual.evidence_id])
+
+
+class QAIssue(BaseModel):
+    issue_id: str = Field(pattern=r"^QA-\d{3}$")
+    slide_id: str | None = None
+    category: QACategory
+    severity: IssueSeverity
+    message: str = Field(min_length=1)
+    suggestion: str = ""
+
+
+class QAReport(BaseModel):
+    issues: list[QAIssue] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_issues(self) -> "QAReport":
+        ids = [issue.issue_id for issue in self.issues]
+        if len(ids) != len(set(ids)):
+            raise ValueError("质检问题 ID 不能重复")
+        return self
+
+    @property
+    def blocking(self) -> list[QAIssue]:
+        return [issue for issue in self.issues if issue.severity == IssueSeverity.ERROR]
+
+    @property
+    def passed(self) -> bool:
+        return not self.blocking
+
+
+class DefenseQuestion(BaseModel):
+    question_id: str = Field(pattern=r"^Q-\d{2}$")
+    question: str = Field(min_length=1)
+    rationale: str = ""
+    related_slide_ids: list[str] = Field(default_factory=list)
+    evidence_ids: list[str] = Field(default_factory=list)
+    difficulty: QuestionDifficulty = QuestionDifficulty.MEDIUM
+    answer_points: list[str] = Field(default_factory=list)
+
+
+class ExaminerReport(BaseModel):
+    questions: list[DefenseQuestion] = Field(default_factory=list)
+    weak_points: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_questions(self) -> "ExaminerReport":
+        ids = [question.question_id for question in self.questions]
+        if len(ids) != len(set(ids)):
+            raise ValueError("预答辩问题 ID 不能重复")
+        return self
+
+
+class RevisionRecord(BaseModel):
+    round: int = Field(ge=1)
+    slide_ids: list[str] = Field(min_length=1)
+    trigger: str = Field(min_length=1)
+    before_blocking: int = Field(ge=0)
+    after_blocking: int = Field(ge=0)
+    before_overflow: int = Field(ge=0)
+    after_overflow: int = Field(ge=0)
+    passed: bool = False
+
+
+class ApprovalGate(BaseModel):
+    gate_id: str = Field(pattern=r"^GATE-[A-Z0-9_]+$")
+    title: str = Field(min_length=1)
+    required_stage: ProjectStage
+    status: ApprovalStatus = ApprovalStatus.PENDING
+    decided_by: str = ""
+    note: str = ""
+
+
+class DeckProject(BaseModel):
+    paper: PaperMeta
+    stage: ProjectStage = ProjectStage.DRAFT
+    evidence: EvidenceIndex | None = None
+    outline: Outline | None = None
+    deck: DeckSpec | None = None
+    qa: QAReport | None = None
+    examiner: ExaminerReport | None = None
+    render: RenderReceipt | None = None
+    revisions: list[RevisionRecord] = Field(default_factory=list)
+    approvals: list[ApprovalGate] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_approvals(self) -> "DeckProject":
+        ids = [gate.gate_id for gate in self.approvals]
+        if len(ids) != len(set(ids)):
+            raise ValueError("审批门禁 ID 不能重复")
+        return self
+
+    def require_evidence(self) -> EvidenceIndex:
+        if self.evidence is None:
+            raise ValueError("证据索引尚未生成")
+        return self.evidence
+
+    def require_outline(self) -> Outline:
+        if self.outline is None:
+            raise ValueError("答辩大纲尚未生成")
+        return self.outline
+
+    def require_deck(self) -> DeckSpec:
+        if self.deck is None:
+            raise ValueError("PPT 单页尚未生成")
+        return self.deck
+
+    def require_render(self) -> RenderReceipt:
+        if self.render is None:
+            raise ValueError("PPT 尚未渲染")
+        return self.render
+
+    def require_approval(self, gate_id: str) -> ApprovalGate:
+        for gate in self.approvals:
+            if gate.gate_id == gate_id:
+                if gate.status != ApprovalStatus.APPROVED:
+                    raise ValueError(f"审批门禁未通过：{gate_id}")
+                return gate
+        raise ValueError(f"不存在的审批门禁：{gate_id}")
+
+    def validate(self) -> None:
+        if self.evidence and self.outline:
+            self.outline.validate_evidence(self.evidence)
+        if self.outline and self.deck:
+            self.deck.validate_outline()
+            self.deck.validate_layouts()
+        if self.evidence and self.deck:
+            self.deck.validate_evidence(self.evidence)
+        if self.deck and self.render:
+            expected = [slide.slide_id for slide in self.deck.slides]
+            actual = [slide.slide_id for slide in self.render.slides]
+            if actual != expected:
+                raise ValueError("渲染回执必须与单页顺序一致")

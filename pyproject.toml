@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "defense-deck"
+version = "0.1.0"
+description = "多 Agent 论文答辩 PPT 生成与预答辩骨架"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2.7,<3",
+  "pymupdf>=1.24,<2",
+  "python-docx>=1.1,<2",
+  "python-pptx>=1,<2",
+  "openpyxl>=3.1,<4",
+  "pillow>=10,<13",
+  "httpx>=0.27,<1",
+  "python-dotenv>=1,<2",
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.34,<1",
+  "python-multipart>=0.0.9,<1",
+]
+
+[project.optional-dependencies]
+screenshots = ["pywin32>=306; sys_platform == 'win32'"]
+dev = ["pytest>=8,<10"]
+
+[project.scripts]
+defense-deck = "defense_deck.app.cli:main"
+defense-deck-web = "defense_deck.app.web:main"
+
+[tool.setuptools.package-data]
+defense_deck = ["app/web/*"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
