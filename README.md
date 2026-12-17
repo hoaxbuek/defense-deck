@@ -79,11 +79,13 @@
 完整可渲染架构源文件见 [`docs/architecture.md`](docs/architecture.md)，视觉版见 [`docs/architecture.html`](docs/architecture.html)。
 
 - Web 工作台：![Web 工作台](docs/screenshots/web-workbench-full.png)
+- 移动端单页审阅：![移动端单页审阅](docs/screenshots/mobile-slide.png)
+- 截图灯箱：![截图灯箱](docs/screenshots/lightbox.png)
 - 自动修订前后：![自动修订](docs/screenshots/revision-before-after.png)
 - 原生图表页：![原生图表](docs/screenshots/native-chart.png)
 - 成稿总览：![成稿总览](docs/screenshots/deck-contact-sheet.png)
 
-工作台截图来自真实的 Attention 项目；修订截图来自 `--revision-rounds 1` 的渲染回执，左侧是 round-00 的溢出页，右侧是 round-01 通过 QA 的页面。
+工作台截图来自当前 PaperStage 前端和真实的 Attention 项目；修订截图来自 `--revision-rounds 1` 的渲染回执，左侧是 round-00 的溢出页，右侧是 round-01 通过 QA 的页面。
 
 ## 快速开始
 
