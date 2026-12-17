@@ -2324,6 +2324,151 @@ details[open].item > summary::before {
   cursor: not-allowed;
 }
 
+/* ------------------------------------------------------------------ PPTX 模板库 */
+/* 来源面板里的模板列表：显示页数尺寸、母版版式与 token/占位符检查结果。 */
+
+.templates {
+  margin-top: 1.2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+}
+
+.template-count {
+  font-size: 0.75rem;
+  color: var(--ink-3);
+}
+
+.template-upload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.5rem 0;
+}
+
+.template-project {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.template-project .field-hint {
+  flex: 1 1 12rem;
+}
+
+#templateProjectStatus[data-tone="error"] {
+  color: var(--red);
+}
+
+.template-list {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+  padding: 0;
+  list-style: none;
+}
+
+.template-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.6rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.template-item.is-active {
+  border-color: var(--accent-rule);
+  background: var(--accent-tint);
+}
+
+.template-info {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.template-name {
+  font-size: 0.8125rem;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.template-meta {
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.template-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.3rem;
+}
+
+.template-actions .btn {
+  min-height: 1.8rem;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.75rem;
+}
+
+.template-active {
+  font-size: 0.75rem;
+  color: var(--accent-deep);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .template-item {
+    grid-template-columns: 1fr;
+  }
+
+  .template-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+}
+
+/* ------------------------------------------------------------------ 模拟答辩语音辅助 */
+/* 可选朗读题目与听写回答；按钮沿用浅色主题焦点样式，状态文字用 aria-live 播报。 */
+
+.rehearsal-voice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.2rem 0 0.7rem;
+}
+
+.rehearsal-voice .btn {
+  min-height: 2rem;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.8125rem;
+}
+
+.rehearsal-voice .btn[aria-pressed="true"] {
+  border-color: var(--accent-rule);
+  background: var(--accent-tint);
+  color: var(--accent-deep);
+}
+
+.rehearsal-voice-status {
+  min-height: 1.2em;
+  font-size: 0.75rem;
+  color: var(--ink-3);
+}
+
+.rehearsal-voice-status[data-tone="error"] {
+  color: var(--red);
+}
+
 /* ------------------------------------------------------------------ 模拟答辩覆盖 */
 /* 成稿页里的练习进度条：只列还没练或没答完的页面，点一下跳到该页练习。 */
 

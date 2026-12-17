@@ -34,6 +34,11 @@ from ..rendering.qa import RenderQA
 from ..rendering.pdf_export import PowerPointPDFExporter
 from ..rendering.renderer import FixedTemplateRenderer
 from ..rendering.template import TemplateFillerRenderer
+from ..rendering.template_library import (
+    TemplateLibrary,
+    TemplateNotFound,
+    default_library_root,
+)
 from ..rendering.screenshots import PowerPointScreenshotExporter
 from ..workflow.store import ProjectStore
 from ..features.writing.table_reader import TableReader, transcribe_tables
@@ -159,6 +164,10 @@ def main() -> int:
         type=Path,
         help="用现成 PPTX 模板填充出稿（需配合 --render；模板页数不少于答辩稿页数）",
     )
+    parser.add_argument(
+        "--template-id",
+        help="从模板库按 ID 选择 PPTX 模板（需配合 --render；模板库默认在 var/web-projects/templates）",
+    )
     parser.add_argument("--qa", action="store_true", help="渲染后执行截图回流 QA")
     parser.add_argument(
         "--vision-qa",
@@ -215,8 +224,18 @@ def main() -> int:
         parser.error("--render 需要 --slides 或 --project")
     if args.template and not args.render:
         parser.error("--template 需要同时使用 --render")
+    if args.template_id and not args.render:
+        parser.error("--template-id 需要同时使用 --render")
+    if args.template and args.template_id:
+        parser.error("--template 与 --template-id 只能选一个")
     if args.template and not args.template.is_file():
         parser.error(f"模板文件不存在：{args.template}")
+    template_path = args.template
+    if args.template_id:
+        try:
+            template_path = TemplateLibrary(default_library_root()).path(args.template_id)
+        except TemplateNotFound as exc:
+            parser.error(str(exc))
     if args.qa and not args.render:
         parser.error("--qa 需要同时使用 --render")
     if args.vision_qa and not args.render:
@@ -474,9 +493,9 @@ def main() -> int:
         try:
             renderer = (
                 TemplateFillerRenderer(
-                    args.template, screenshot_exporter=PowerPointScreenshotExporter()
+                    template_path, screenshot_exporter=PowerPointScreenshotExporter()
                 )
-                if args.template
+                if template_path
                 else FixedTemplateRenderer(
                     screenshot_exporter=PowerPointScreenshotExporter()
                 )

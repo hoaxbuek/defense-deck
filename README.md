@@ -48,6 +48,7 @@
 浏览器打开 `http://127.0.0.1:8765`。页面支持：
 
 - 上传 PDF/DOCX，设置受众、时长、Writer 模式和并行数
+- 支持一次选择多个论文文件批量建项目（`POST /api/projects/batch`，或上传框多选/拖入多个文件）：每个文件独立建项目并排入大纲任务，单个文件扩展名错误、为空或超限只记入该文件的错误列表，不影响其他文件；返回 `project_ids`、`projects` 和 `errors`。多用户模式下每个新项目都写入创建者的 `owner.json`。
 - 从可提取的正文识别中英文。上传英文论文会生成英文大纲、PPT 正文、演讲备注、图表标题和预答辩问题，工作台显示本项目的 PPT 语言。原论文中的图表和证据摘录保留原样。
 - 审批前可在「大纲 → PPT 语言」手动选择中文或英文并重新生成大纲。系统复用现有论文证据，成功后再更新所选语言和大纲。离线模式使用所选语言已有的证据，需要翻译时可以明确允许使用已配置的模型。
 - 异步生成大纲，按阶段显示进度
@@ -61,6 +62,8 @@
 - 在「单页复核」查看页码、原文或原表及相关预答辩问题。可编辑该页的标题、结论、要点和备注，查看修改前的文字与截图对照。保存后核对新增数值是否出现在本页证据里，重新生成预答辩问题和渲染检查。不满意时可一键恢复到修改前的版本，当前版本会保留，可再次切换。
 - 不想手动改时点「重新生成这一页」：选重点（通篇重写／压缩篇幅／补齐证据／突出结论）并可以补一句自己的要求，系统重写后照样重跑证据核对、预答辩问题和渲染。结果算新版本，同样可以一键撤回。离线规则模式只能压缩文字，重写需要配置模型。
 - 在「单页审阅」打开「模拟答辩」，回答首题和两轮追问，点击反馈里的证据编号核对论文摘录、原表和页码。提问、反馈和复练建议跟随 PPT 语言。每页按语言保留最近一次练习，关闭后可接着答。在线项目使用已配置模型，离线项目或模型不可用时显示同语言的本地核对提示。
+- 模拟答辩支持可选的浏览器语音辅助：浏览器支持 `speechSynthesis` 时可点「朗读题目」听题，支持 `SpeechRecognition` / `webkitSpeechRecognition` 时可点「语音输入」把回答听写进输入框（跟随中英文语言，可随时停止）。不支持或权限被拒绝时保持原有文字输入，并用当前界面语言显示原因；听写文本仍通过原有练习接口提交，没有新增后端语音服务。语音按钮使用 `aria-pressed`、状态区使用 `aria-live`，浅色主题与减少动态效果偏好保持不变。
+- 「PPTX 模板库」位于来源面板：可上传 `.pptx`、查看页数/尺寸/母版版式名称/占位符与 `{{token}}` 检查结果、删除模板，并在新建项目时选择模板；已有项目可在模板列表点「用于当前项目」或「清除当前项目模板」，会更新项目参数并按当前稿件重新渲染（重置导出审批）。模板只保存在数据根目录下的 `templates/<template_id>/`，上传文件名会清洗成显示名，不会拼进磁盘路径。
 - 成稿页的「模拟答辩覆盖」是跨页成绩单：已练 / 总页数、平均轮数、还没练和没答完的页面，直接点「练习这页」跳到该页开练；单页改版后旧练习自动失效，不会被算进覆盖度。
 - 渲染后可预览截图。QA 通过并批准当前版本后，可下载可编辑 PPTX。重新生成的版本需要重新审批。
 - 配置模型后可点「视觉检查」：把逐页截图（缩到 1280 宽）连同一页的标题、结论和要点交给视觉模型，检查文字是否被裁切、字号是否过小、坐标轴和图例能不能读、图和文案是否矛盾。结果只作为 warning 并入质检，**不会阻塞导出**；模型不可用或某页失败会记一条提示，不影响已有结论。命令行用 `--vision-qa`（需配合 `--render`）。
@@ -599,6 +602,7 @@ src/paperstage/
     charts.py              表格行 → 原生图表规格
     renderer.py            PPTX、图表和原生表格渲染
     template.py            模板填充渲染器（占位符 / token）
+    template_library.py    PPTX 模板库（上传校验、元数据/母版版式检查、安全落盘）
     tables.py              原生表格分页与列宽
     text.py                文本测量与换行
     screenshots.py         PowerPoint COM 截图导出
@@ -673,6 +677,10 @@ tests/
   test_sse.py              SSE 状态流
   test_store.py            项目状态持久化与迁移
   test_table_reader.py     表格 OCR 识别
+  test_batch_projects.py   批量上传建项目、逐文件错误与归属隔离
+  test_frontend_wave2.py   模板库/批量上传/语音辅助前端契约检查
+  test_job_queue_leases.py 共享队列原子领取、租约心跳与过期接管
+  test_template_library.py 模板库上传/校验/删除、项目选模板渲染与母版保留
   test_template_renderer.py 模板填充渲染器与网页模板配置
   test_usage.py            模型用量统计
   test_vision_qa.py        视觉 QA 结果合并
@@ -684,7 +692,9 @@ var/                       本地运行产物、论文缓存和 Web 项目数据
 
 Web 项目默认在 `var/web-projects/<project_id>/`。源文件和选项在项目根目录，论文裁图在 `assets/`，状态与审批保存在 `project.json`，单页评论保存在 `comments.json`（文件锁 + 原子写），PDF 导出在 `exports/`。每次成稿或单页修改把 PPTX、截图、总览图和紧凑的 `deck-snapshot.json` 写入独立的 `renders/<run_id>/`，项目状态指向当前版本。
 
-网页任务队列保存在 `var/web-projects/jobs.sqlite3`，记录每个项目最近一次任务的状态。服务启动时会继续处理排队中和意外中断的任务，成稿任务会沿用已保存的阶段结果。已失败的任务可在工作台手动重试。默认同时处理两个项目，可以用 `PAPERSTAGE_WEB_WORKERS` 调整。每个项目同时只执行一个任务，同一个项目目录由一个网页服务进程管理，PowerPoint 截图导出按顺序执行。
+网页任务队列保存在 `var/web-projects/jobs.sqlite3`，记录每个项目最近一次任务的状态。单服务进程重启时会立刻把上次遗留的 `running` 任务改回 `queued` 继续执行；多进程共享队列时则由租约过期接管。成稿任务会沿用已保存的阶段结果，已失败的任务可在工作台手动重试。每个进程默认同时处理两个项目，可以用 `PAPERSTAGE_WEB_WORKERS` 调整。每个项目同时只执行一个任务，PowerPoint 截图导出按顺序执行。
+
+多进程部署：设置 `PAPERSTAGE_WEB_SHARED_QUEUE=1` 后，可以启动多个 `paperstage-web` 进程（或 uvicorn 多 worker）指向同一个 `PAPERSTAGE_WEB_PROJECTS`，各进程不再抢独占锁，而是共享同一个 SQLite 队列。每次领取任务在 `BEGIN IMMEDIATE` 事务里原子完成，并写入 `worker_id`、`claim_id` 与 `lease_expires_at`；执行期间由心跳线程续租（`PAPERSTAGE_JOB_LEASE_SECONDS`，默认 30 秒，空闲轮询 `PAPERSTAGE_JOB_POLL_SECONDS`），完成/失败回写必须匹配自己的 `claim_id`，因此旧执行者的过期结果不会覆盖新接管者，也不会重复执行同一任务。崩溃进程留下的 `running` 任务在租约过期后被其他 worker 自动接管。默认（`0`）保持原来的单进程独占数据目录行为；共享模式仍要求所有进程在同一台机器的本地文件系统上访问同一数据根，项目状态 JSON/评论仍依赖文件锁，跨机器共享存储不在支持范围内。
 
 页面状态通过 `GET /api/projects/<id>/events` 的 SSE 推送：状态指纹（阶段、闸门、任务字段、页面数、`project.json` 修改时间）变化时才发一次全量状态，空闲时每 15 个心跳周期发一个注释行保活；浏览器不支持 SSE 或连接断开时自动退回 1.3 秒轮询。`?once=N&interval=秒` 可以限制推送次数和间隔，方便脚本和测试消费。
 
@@ -724,6 +734,17 @@ Web 项目默认在 `var/web-projects/<project_id>/`。源文件和选项在项�
 - **边界**：只填文字和备注，不改母版配色、不替换图片；图片/图表占位符（`{{asset}}`）还没实现。回执不带逐框几何，所以版式 QA 只看截图和文件，不做字号溢出判断。
 - 网页端可以设置 `PAPERSTAGE_TEMPLATE=<模板路径>`，之后每次渲染（含单页修改后的重渲染）都用这份模板填充。配置指向的文件不存在时，服务启动和渲染会直接报错，不会静默回退到固定模板。模板页既没有占位符也没有 token 时，渲染器会补一个标题文本框。
 
+### PPTX 模板库与项目级模板
+
+- 存储位置：`<PAPERSTAGE_WEB_PROJECTS>/templates/<template_id>/`，每个模板固定包含 `template.pptx` 与 `meta.json`；可用 `PAPERSTAGE_TEMPLATES_DIR` 单独指定模板库目录。上传文件名会去掉路径与非法字符后只作为显示名保存，磁盘路径只使用随机 12 位十六进制 ID。
+- 接口：
+  - `POST /api/templates`（multipart 字段 `template`）：校验 `.pptx` 扩展名、非空、大小上限（50 MB）、ZIP 结构（必须含 `ppt/presentation.xml`）、`python-pptx` 可解析且至少有 1 页；失败返回 400/413 和明确原因。返回的元数据包含 `name`、`size_bytes`、`slide_count`、`slide_width` / `slide_height`（EMU 与英寸）、`masters`（各母版的版式名称）、`layouts`、`slide_layouts`、`placeholder_count` / `placeholders`（title/body/subtitle/other 数量）、`tokens`（检测到的 `{{token}}` 名称）以及对应布尔标记。
+  - `GET /api/templates`、`GET /api/templates/<template_id>`：列出/查看模板元数据。
+  - `DELETE /api/templates/<template_id>`：删除模板目录。开启认证时模板记录 `owner`，列表只显示自己上传的和无归属的共享模板，访问/删除/选用他人模板返回 403。
+- 项目选择：`POST /api/projects` 和 `POST /api/projects/batch` 可带 `template_id` 表单字段；已有项目使用 `PUT /api/projects/<project_id>/template`（`{"template_id": "<id>"}` 或 `null` 清除）。项目已有渲染结果时，切换模板会自动启动 `rerender` 任务按当前稿件重新渲染并重置导出审批；还没有成稿时只保存选择。项目状态接口会返回 `template: {template_id, name, missing}`。
+- 渲染优先级：项目选中的模板 > `PAPERSTAGE_TEMPLATE` > 固定模板渲染器。选中的模板被删除或文件缺失时，状态里 `missing=true`，`POST /api/projects/<id>/generate` 直接返回 409，后台渲染任务会以「所选模板不存在或已被删除」失败——**不会静默回退**到全局模板或固定渲染器。渲染仍由 `TemplateFillerRenderer` 在原模板副本上填字，所以模板的母版、主题、版式与页面尺寸保持不变。
+- 命令行：`paperstage --project ... --render out --template-id <template_id>` 从模板库按 ID 选模板（模板库目录同样遵循 `PAPERSTAGE_TEMPLATES_DIR`，默认 `<PAPERSTAGE_WEB_PROJECTS>/templates`）；与 `--template <path>` 二选一，模板不存在时以退出码 2 结束。
+
 ## 多用户与服务化
 
 默认仍是单用户本机模式：没有登录、项目全可见。需要多人共用一台服务时打开认证：
@@ -747,21 +768,27 @@ $env:PAPERSTAGE_COOKIE_SECURE='1'               # 走 HTTPS 时打开
 | `PAPERSTAGE_SECRET` | 会话 cookie 的 HMAC 密钥；缺省时生成并复用 `var/web-projects/.session-secret` |
 | `PAPERSTAGE_COOKIE_SECURE` | `1` 时 cookie 只走 HTTPS |
 | `PAPERSTAGE_WEB_HOST` | 默认 `127.0.0.1`；要给别人访问就设 `0.0.0.0` 并通过反向代理加 TLS |
+| `PAPERSTAGE_TEMPLATES_DIR` | 模板库目录；缺省为 `<PAPERSTAGE_WEB_PROJECTS>/templates` |
+| `PAPERSTAGE_WEB_WORKERS` | 每个网页进程内并发执行的任务数，默认 `2` |
+| `PAPERSTAGE_WEB_SHARED_QUEUE` | `1` 时允许多个网页进程共享同一数据目录与 SQLite 队列（原子领取 + 租约心跳）；默认 `0` 为单进程独占 |
+| `PAPERSTAGE_JOB_LEASE_SECONDS` | 共享队列任务租约秒数，默认 `30`；执行期间每 1/3 租约续租一次 |
+| `PAPERSTAGE_JOB_POLL_SECONDS` | worker 空闲时轮询共享队列的间隔，默认 `0.25` 秒 |
 
 行为：
 
 - 口令只存 PBKDF2-HMAC-SHA256 摘要（20 万次迭代、随机盐），会话是 HMAC 签名的 HttpOnly cookie，12 小时过期。
 - 新项目创建时把用户名写进 `owner.json`；列表只显示自己的项目，访问别人的项目返回 403，删除也拦。**没有 `owner.json` 的旧项目视为共享项目**，任何已登录用户都能打开，方便老数据继续用。
-- 认证只包一层 HTTP 中间件：除 `/`、`/static/*`、`/api/health`、`/api/login`、`/api/logout`、`/api/session` 外，所有接口都要会话；SSE 推送同样受保护。
-- 仍然是「一个进程管一个项目目录」的模型：多进程/多机部署前需要换成共享存储与分布式锁，这部分还没做。
+- 认证只包一层 HTTP 中间件：除 `/`、`/static/*`、`/api/health`、`/api/login`、`/api/logout`、`/api/session` 外，所有接口都要会话；SSE 推送同样受保护。模板接口同样需要登录并按模板归属过滤。
+- 默认仍是「一个网页进程管理一个数据目录」；需要多进程时打开 `PAPERSTAGE_WEB_SHARED_QUEUE=1`，多个同机进程可以共享 `var/web-projects` 与 `jobs.sqlite3`：任务领取是 SQLite 原子事务，带 `worker_id` / `claim_id` / 租约心跳，崩溃任务的过期租约会被其他 worker 接管，旧执行者的过期回写会被忽略。项目 JSON、评论和渲染目录仍用文件锁/独立目录保护单项目内写入；跨机器共享存储与分布式文件锁还没有实现。
 
 ## 当前边界
 
 - 已有 PDF/DOCX 解析、大纲与 PPT 语言切换、逐页内容、固定模板渲染、模板填充渲染（`TemplateFillerRenderer` / `PAPERSTAGE_TEMPLATE`）、截图 QA、审批门禁、持久化、文件锁、Examiner、10 个合成用例和 8 篇真实论文评测
 - 已接入页级并行 SlideWriter、Text/Visual/Table 专业 Agent、写作断点续跑和 QA/Examiner 驱动的自动修订
-- Web 工作台已有 SQLite 任务队列、SSE 状态推送、单页编辑/重新生成/恢复、版本并排对比、版本语义对比与审计时间线、单页评论、PDF 导出、演讲模式、节奏预估、讲稿手册、模拟答辩与覆盖度、中英文界面和可选多用户登录（`PAPERSTAGE_AUTH` / `PAPERSTAGE_USERS`）
+- Web 工作台已有 SQLite 任务队列（单进程独占或 `PAPERSTAGE_WEB_SHARED_QUEUE` 多进程共享，原子领取/租约/心跳）、SSE 状态推送、单页编辑/重新生成/恢复、版本并排对比、版本语义对比与审计时间线、单页评论、PDF 导出、演讲模式、节奏预估、讲稿手册、模拟答辩（可选浏览器朗读与语音听写）、批量上传建项目、PPTX 模板库与项目级模板选择、中英文界面和可选多用户登录（`PAPERSTAGE_AUTH` / `PAPERSTAGE_USERS`）
 - 已有 3 篇单 Agent 基线、2 篇串并行、8 个旧表格→图表样例和 28 个扩展规划基准用例的量化报告；样本仍偏小
-- 项目状态仍是本地 JSON（没有项目数据库）；任务队列是单进程 SQLite；多用户只有可选登录和项目归属隔离，不支持多进程/多机共享存储或分布式锁
+- 项目状态仍是本地 JSON（没有项目数据库）；任务队列是共享 SQLite（单机多进程可用，跨机器/网络文件系统未验证）；多用户只有可选登录和项目/模板归属隔离
+- 语音朗读/听写依赖浏览器 Web Speech API（Chrome/Edge 等支持情况不同，识别通常需要 HTTPS 或 localhost 与麦克风权限）；不支持时自动退回纯文字练习，不涉及后端音频存储
 - 截图 QA 以确定性图像检查为主，并新增确定性的字体回退检测（本机字体缺失时给不阻塞 warning）；可选「视觉检查」把截图交给视觉模型，结果只产出不阻塞的提示
 - 版本语义快照只对之后的渲染落盘；旧项目没有快照时回退到单页修改历史或截图/分页元数据。PDF 导出依赖 Windows + PowerPoint COM（可注入替身做测试），与 PPTX 下载不同不要求导出审批
 - 评论保存在项目级 `comments.json`，同一项目成员共享评论与解决权限；认证只隔离项目归属，不做单条评论的细粒度权限
@@ -769,7 +796,7 @@ $env:PAPERSTAGE_COOKIE_SECURE='1'               # 走 HTTPS 时打开
 - VisualAgent 支持可选生图，但需要单独配置 `IMAGE_MODEL`
 - 结果型表格可生成原生柱状/条形图，密集原生表格可分页。复杂表头和公式表格仍待优化
 - 人工评分表已填内部初评，但 8 篇真实评测使用离线规则 Writer，不能替代外部评委
-- 模板填充已支持文字占位符/token、备注和页数裁剪；仍不支持编辑任意已有 PPTX 的母版版式或 PPT Master 可选后端
+- 模板填充已支持文字占位符/token、备注、页数裁剪、模板库上传/校验/元数据检查（母版版式、占位符与 token 清单）和项目级模板选择；仍不支持编辑任意已有 PPTX 的母版版式或 PPT Master 可选后端
 
 ## 下一步
 
@@ -777,4 +804,4 @@ $env:PAPERSTAGE_COOKIE_SECURE='1'               # 走 HTTPS 时打开
 2. 扩展复杂表头与公式表格的排版支持
 3. 补充更多图表类型、主题字体配置和更细的视觉检查提示
 4. 把表格→图表基准扩展到真实 PDF 表格 OCR 的字形准确率（当前 `evals/table_benchmark.py` 是规划基准，`--cache-dir` 只是观察项）
-5. 支持编辑已有 PPTX 的版式/母版，评估 PPT Master 可选后端，并为多进程部署准备共享存储与分布式锁
+5. 支持编辑已有 PPTX 的版式/母版，评估 PPT Master 可选后端，并探索跨机器共享存储与分布式锁

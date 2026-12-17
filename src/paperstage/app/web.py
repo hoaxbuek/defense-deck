@@ -88,6 +88,13 @@ from ..rendering.pdf_export import PowerPointPDFExporter
 from ..rendering.renderer import FixedTemplateRenderer
 from ..rendering.screenshots import PowerPointScreenshotExporter
 from ..rendering.template import TemplateFillerRenderer
+from ..rendering.template_library import (
+    TemplateError,
+    TemplateLibrary,
+    TemplateNotFound,
+    TemplateTooLarge,
+    library_root_for,
+)
 from ..workflow.approvals import (
     EXPORT_GATE,
     OUTLINE_GATE,
@@ -117,6 +124,8 @@ PROJECTS_ROOT = Path(
     os.getenv("PAPERSTAGE_WEB_PROJECTS", "var/web-projects")
 ).resolve()
 PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
+MAX_TEMPLATE_BYTES = 50 * 1024 * 1024
+MAX_BATCH_FILES = 20
 
 _PROJECT_LOCKS: dict[str, RLock] = {}
 _PROJECT_LOCKS_GUARD = Lock()
@@ -131,16 +140,27 @@ def _project_lock(project_id: str) -> RLock:
         return lock
 
 
+def _shared_queue_enabled() -> bool:
+    return os.getenv("PAPERSTAGE_WEB_SHARED_QUEUE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @asynccontextmanager
 async def _lifespan(application: FastAPI):
     # Fail fast when PAPERSTAGE_TEMPLATE names a file that is not there.
     _template_path()
     queue_path = PROJECTS_ROOT / "jobs.sqlite3"
-    # Only one service process owns the queue. Workers inside it can run different projects.
+    worker_count = int(os.getenv("PAPERSTAGE_WEB_WORKERS", "2"))
+    if _shared_queue_enabled():
+        # 多个服务进程共享同一个数据目录与 SQLite 队列：不抢独占锁，
+        # 启动时也不重置其他进程正在执行的任务，只靠租约接管崩溃任务。
+        jobs = application.state.jobs = JobManager(queue_path)
+        with jobs.workers(_execute_job, worker_count, recover_running=False):
+            yield
+        return
+    # 默认单服务进程独占队列。重启时立刻把上次遗留的 running 任务重新排队。
     with ProjectStore(queue_path, lock_timeout=0).lock():
         jobs = application.state.jobs = JobManager(queue_path)
-        worker_count = int(os.getenv("PAPERSTAGE_WEB_WORKERS", "2"))
-        with jobs.workers(_execute_job, worker_count):
+        with jobs.workers(_execute_job, worker_count, recover_running=True):
             yield
 
 
@@ -368,6 +388,21 @@ def _options(project_id: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _read_options(project_id: str) -> dict:
+    """读取项目参数；项目或文件缺失时返回空字典，供状态查询等只读路径使用。"""
+    try:
+        path = _project_dir(project_id) / "options.json"
+    except HTTPException:
+        return {}
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _template_path() -> Path | None:
     """全局模板：设置 PAPERSTAGE_TEMPLATE 指向一份 PPTX，所有渲染都改为填充该模板。"""
     raw = os.getenv("PAPERSTAGE_TEMPLATE", "").strip()
@@ -379,9 +414,70 @@ def _template_path() -> Path | None:
     return path
 
 
-def _build_renderer(*, screenshots: bool = True):
+def _template_library() -> TemplateLibrary:
+    return TemplateLibrary(library_root_for(PROJECTS_ROOT))
+
+
+def _template_owner_allowed(meta: dict, user: str | None) -> bool:
+    """认证开启时，无归属的共享模板和本人上传的模板可见；单用户模式全部可见。"""
+    if not auth_enabled():
+        return True
+    owner = str(meta.get("owner") or "")
+    return not owner or owner == (user or "")
+
+
+def _accessible_template(template_id: str, request: Request | None = None) -> dict:
+    library = _template_library()
+    try:
+        meta = library.get(template_id)
+        library.path(template_id)
+    except TemplateNotFound as exc:
+        raise HTTPException(404, "模板不存在") from exc
+    user = _require_user(request) if request is not None else None
+    if not _template_owner_allowed(meta, user):
+        raise HTTPException(403, "没有访问这个模板的权限")
+    return meta
+
+
+def _selectable_template(request: Request, template_id: str | None) -> dict | None:
+    tid = (template_id or "").strip()
+    if not tid:
+        return None
+    return _accessible_template(tid, request)
+
+
+def _project_template_path(project_id: str) -> Path | None:
+    """项目选中的模板；选中但文件缺失时直接报错，绝不静默回退到固定渲染器。"""
+    template_id = str(_read_options(project_id).get("template_id") or "").strip()
+    if not template_id:
+        return None
+    try:
+        return _template_library().path(template_id)
+    except TemplateNotFound as exc:
+        raise FileNotFoundError(f"所选模板不存在或已被删除：{template_id}") from exc
+
+
+def _project_template_status(project_id: str) -> dict:
+    options = _read_options(project_id)
+    template_id = str(options.get("template_id") or "").strip()
+    if not template_id:
+        return {"template_id": None, "name": None, "missing": False}
+    name = str(options.get("template_name") or template_id)
+    missing = False
+    try:
+        meta = _template_library().get(template_id)
+        name = str(meta.get("name") or name)
+        _template_library().path(template_id)
+    except TemplateNotFound:
+        missing = True
+    return {"template_id": template_id, "name": name, "missing": missing}
+
+
+def _build_renderer(*, screenshots: bool = True, project_id: str | None = None):
     exporter = PowerPointScreenshotExporter() if screenshots else None
-    template = _template_path()
+    template = _project_template_path(project_id) if project_id else None
+    if template is None:
+        template = _template_path()
     if template is not None:
         return TemplateFillerRenderer(template, screenshot_exporter=exporter)
     return FixedTemplateRenderer(screenshot_exporter=exporter)
@@ -557,6 +653,8 @@ def _execute_job(job: JobState, payload: dict) -> None:
         _vision_qa_job(
             project_id, VisionQARequest.model_validate(payload or {"max_slides": 8}), job.job_id
         )
+    elif job.kind == "rerender":
+        _rerender_job(project_id, job.job_id)
     else:
         raise ValueError(f"未知任务类型：{job.kind}")
 
@@ -691,7 +789,7 @@ def _generate_job(project_id: str, options: dict, job_id: str) -> None:
         phase = "render"
 
     def renderer():
-        return _build_renderer()
+        return _build_renderer(project_id=project_id)
 
     if phase == "rerender" or phase == "preview" and _missing_render_files(project_dir, project):
         app.state.jobs.update(project_id, "用已保存的单页重新渲染", "render")
@@ -762,6 +860,10 @@ def _commit_slide_change(
     fail_message: str,
 ) -> None:
     """保存单页改动后的统一收尾：重跑预答辩、重渲染截图、重质检、写历史版本。"""
+    try:
+        _project_template_path(project_id)
+    except FileNotFoundError as exc:
+        raise RuntimeError(str(exc)) from exc
     app.state.jobs.update(project_id, "重新核对预答辩问题", "examine")
     examiner = build_examiner(offline=_options(project_id)["offline"] and not project.translate_for_output)
     report = measure_agent("examiner", examiner.examine, deck, project.require_evidence())
@@ -772,7 +874,7 @@ def _commit_slide_change(
         None,
     )
     output_dir = _project_dir(project_id) / "renders" / uuid.uuid4().hex
-    receipt = _build_renderer().render(deck, output_dir)
+    receipt = _build_renderer(project_id=project_id).render(deck, output_dir)
     app.state.jobs.update(project_id, "检查新版截图和版式", "qa")
     qa = RenderQA().review(deck, receipt)
     updated = project.model_copy(update={
@@ -899,6 +1001,32 @@ def _finish_edit_preview(project_id: str, project: DeckProject) -> None:
     _save(project_id, project.model_copy(update={"generation_phase": None}))
 
 
+def _rerender_job(project_id: str, job_id: str) -> None:
+    """按当前项目选中的模板重新渲染现有稿件，不改动单页内容和预答辩问题。"""
+    project = _project(project_id)
+    deck = project.require_deck()
+    app.state.jobs.update(project_id, "按所选模板重新渲染", "render")
+    receipt = _build_renderer(project_id=project_id).render(
+        deck, _project_dir(project_id) / "renders" / uuid.uuid4().hex
+    )
+    app.state.jobs.update(project_id, "检查新版截图和版式", "qa")
+    qa = RenderQA().review(deck, receipt)
+    updated = project.model_copy(update={
+        "stage": ProjectStage.RENDERED,
+        "generation_phase": "preview",
+        "last_web_job_id": job_id,
+        "render": receipt,
+        "qa": qa,
+    })
+    updated = reset_gate(updated, EXPORT_GATE)
+    updated.validate()
+    if _render_failed(qa) or _missing_render_files(_project_dir(project_id), updated):
+        _save(project_id, updated.model_copy(update={"generation_phase": "rerender"}))
+        raise RuntimeError("截图渲染失败。已按所选模板重新渲染，可以重试渲染。")
+    _save(project_id, updated)
+    _finish_edit_preview(project_id, updated)
+
+
 def _make_contact_sheet(project: DeckProject) -> None:
     if not project.render or not project.deck:
         return
@@ -941,32 +1069,24 @@ def _parse_bool(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-@app.get("/")
-async def index() -> FileResponse:
-    return FileResponse(WEB_DIR / "index.html")
-
-
-@app.get("/api/health")
-async def health() -> dict:
-    return {"ok": True}
-
-
-@app.post("/api/projects")
-async def create_project(
-    request: Request,
-    paper: UploadFile = File(...),
-    audience: str = Form("答辩委员会"),
-    duration_seconds: int = Form(900),
-    writer_mode: str = Form("specialist"),
-    writer_workers: int = Form(3),
-    table_ocr: str = Form("false"),
-    generate_images: str = Form("false"),
-    revision_rounds: int = Form(0),
-    offline: str = Form("false"),
-) -> dict:
-    suffix = Path(paper.filename or "").suffix.lower()
+def _paper_suffix(filename: str | None) -> str:
+    suffix = Path(filename or "").suffix.lower()
     if suffix not in {".pdf", ".docx"}:
         raise HTTPException(400, "只支持 PDF 或 DOCX 论文")
+    return suffix
+
+
+def _parse_project_options(
+    *,
+    audience: str,
+    duration_seconds: int,
+    writer_mode: str,
+    writer_workers: int,
+    table_ocr: str,
+    generate_images: str,
+    revision_rounds: int,
+    offline: str,
+) -> dict:
     if not 60 <= duration_seconds <= 3600:
         raise HTTPException(400, "目标时长必须在 60-3600 秒之间")
     if not 1 <= writer_workers <= 8:
@@ -984,29 +1104,7 @@ async def create_project(
         raise HTTPException(400, "生图不能和离线模式同时使用")
     if use_images and writer_mode == "unified":
         raise HTTPException(400, "生图仅支持 specialist Writer 模式")
-
-    project_id = uuid.uuid4().hex[:12]
-    project_dir = PROJECTS_ROOT / project_id
-    project_dir.mkdir(parents=True)
-    if auth_enabled():
-        user = _require_user(request)
-        if user is None:
-            raise HTTPException(401, "请先登录")
-        write_owner(project_dir, user)
-    source = project_dir / f"paper{suffix}"
-    limit = 50 * 1024 * 1024
-    total = 0
-    try:
-        with source.open("wb") as handle:
-            while chunk := await paper.read(1024 * 1024):
-                total += len(chunk)
-                if total > limit:
-                    raise HTTPException(413, "论文文件不能超过 50MB")
-                handle.write(chunk)
-    except BaseException:
-        shutil.rmtree(project_dir, ignore_errors=True)
-        raise
-    options = {
+    return {
         "audience": audience.strip() or "答辩委员会",
         "duration_seconds": duration_seconds,
         "writer_mode": writer_mode,
@@ -1015,17 +1113,225 @@ async def create_project(
         "generate_images": use_images,
         "revision_rounds": revision_rounds,
         "offline": use_offline,
-        "paper_filename": source.name,
     }
-    (project_dir / "options.json").write_text(
-        json.dumps(options, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+
+
+def _attach_template(options: dict, template: dict | None) -> dict:
+    if template:
+        options["template_id"] = template["template_id"]
+        options["template_name"] = str(template.get("name") or "")
+    return options
+
+
+def _new_project_dir() -> tuple[str, Path]:
+    project_id = uuid.uuid4().hex[:12]
+    directory = PROJECTS_ROOT / project_id
+    directory.mkdir(parents=True)
+    return project_id, directory
+
+
+async def _store_paper(source: UploadFile, project_dir: Path, suffix: str) -> Path:
+    path = project_dir / f"paper{suffix}"
+    limit = 50 * 1024 * 1024
+    total = 0
     try:
-        job = app.state.jobs.start(project_id, "outline")
-    except RuntimeError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        with path.open("wb") as handle:
+            while chunk := await source.read(1024 * 1024):
+                total += len(chunk)
+                if total > limit:
+                    raise HTTPException(413, "论文文件不能超过 50MB")
+                handle.write(chunk)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
+
+
+@app.get("/api/health")
+async def health() -> dict:
+    return {"ok": True}
+
+
+@app.get("/api/templates")
+async def list_templates(request: Request) -> dict:
+    user = _require_user(request)
+    templates = [
+        meta for meta in _template_library().list()
+        if _template_owner_allowed(meta, user)
+    ]
+    return {"templates": templates, "total": len(templates)}
+
+
+@app.post("/api/templates", status_code=201)
+async def upload_template(request: Request, template: UploadFile = File(...)) -> dict:
+    data = bytearray()
+    while chunk := await template.read(1024 * 1024):
+        data.extend(chunk)
+        if len(data) > MAX_TEMPLATE_BYTES:
+            raise HTTPException(413, f"模板文件不能超过 {MAX_TEMPLATE_BYTES // (1024 * 1024)} MB")
+    try:
+        meta = _template_library().add(
+            template.filename,
+            bytes(data),
+            owner=_require_user(request),
+            max_bytes=MAX_TEMPLATE_BYTES,
+        )
+    except TemplateTooLarge as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except TemplateError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"template": meta}
+
+
+@app.get("/api/templates/{template_id}")
+async def template_detail(template_id: str, request: Request) -> dict:
+    meta = _accessible_template(template_id, request)
+    meta = {**meta, "template_id": template_id}
+    return {"template": meta}
+
+
+@app.delete("/api/templates/{template_id}")
+async def delete_template(template_id: str, request: Request) -> dict:
+    library = _template_library()
+    try:
+        meta = library.get(template_id)
+    except TemplateNotFound as exc:
+        raise HTTPException(404, "模板不存在") from exc
+    if not _template_owner_allowed(meta, _require_user(request)):
+        raise HTTPException(403, "没有访问这个模板的权限")
+    try:
+        library.delete(template_id)
+    except TemplateNotFound as exc:
+        raise HTTPException(404, "模板不存在") from exc
+    return {"template_id": template_id, "deleted": True, "name": meta.get("name", "")}
+
+
+@app.post("/api/projects")
+async def create_project(
+    request: Request,
+    paper: UploadFile = File(...),
+    audience: str = Form("答辩委员会"),
+    duration_seconds: int = Form(900),
+    writer_mode: str = Form("specialist"),
+    writer_workers: int = Form(3),
+    table_ocr: str = Form("false"),
+    generate_images: str = Form("false"),
+    revision_rounds: int = Form(0),
+    offline: str = Form("false"),
+    template_id: str = Form(""),
+) -> dict:
+    suffix = _paper_suffix(paper.filename)
+    options = _parse_project_options(
+        audience=audience,
+        duration_seconds=duration_seconds,
+        writer_mode=writer_mode,
+        writer_workers=writer_workers,
+        table_ocr=table_ocr,
+        generate_images=generate_images,
+        revision_rounds=revision_rounds,
+        offline=offline,
+    )
+    template = _selectable_template(request, template_id)
+    user = _require_user(request)
+    if auth_enabled() and user is None:
+        raise HTTPException(401, "请先登录")
+    project_id, project_dir = _new_project_dir()
+    try:
+        if auth_enabled():
+            write_owner(project_dir, user)
+        source = await _store_paper(paper, project_dir, suffix)
+        options["paper_filename"] = source.name
+        _attach_template(options, template)
+        write_json_atomic(project_dir / "options.json", options)
+        try:
+            job = app.state.jobs.start(project_id, "outline")
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    except BaseException:
+        shutil.rmtree(project_dir, ignore_errors=True)
+        raise
     return {"project_id": project_id, "job": job.as_dict()}
+
+
+@app.post("/api/projects/batch")
+async def create_projects_batch(
+    request: Request,
+    papers: list[UploadFile] = File(...),
+    audience: str = Form("答辩委员会"),
+    duration_seconds: int = Form(900),
+    writer_mode: str = Form("specialist"),
+    writer_workers: int = Form(3),
+    table_ocr: str = Form("false"),
+    generate_images: str = Form("false"),
+    revision_rounds: int = Form(0),
+    offline: str = Form("false"),
+    template_id: str = Form(""),
+) -> dict:
+    """一次上传多篇论文：每份文件独立建项目并排队，单个失败不影响整批。"""
+    if not papers:
+        raise HTTPException(400, "请至少上传一篇论文")
+    if len(papers) > MAX_BATCH_FILES:
+        raise HTTPException(400, f"一次最多上传 {MAX_BATCH_FILES} 篇论文")
+    base_options = _parse_project_options(
+        audience=audience,
+        duration_seconds=duration_seconds,
+        writer_mode=writer_mode,
+        writer_workers=writer_workers,
+        table_ocr=table_ocr,
+        generate_images=generate_images,
+        revision_rounds=revision_rounds,
+        offline=offline,
+    )
+    template = _selectable_template(request, template_id)
+    user = _require_user(request)
+    if auth_enabled() and user is None:
+        raise HTTPException(401, "请先登录")
+    created: list[dict] = []
+    errors: list[dict] = []
+    for paper in papers:
+        filename = paper.filename or ""
+        suffix = Path(filename).suffix.lower()
+        if suffix not in {".pdf", ".docx"}:
+            errors.append({"filename": filename, "error": "只支持 PDF 或 DOCX 论文"})
+            continue
+        project_id, project_dir = _new_project_dir()
+        try:
+            if auth_enabled():
+                write_owner(project_dir, user)
+            source = await _store_paper(paper, project_dir, suffix)
+            if source.stat().st_size == 0:
+                raise HTTPException(400, "论文文件为空")
+            options = dict(base_options)
+            options["paper_filename"] = source.name
+            _attach_template(options, template)
+            write_json_atomic(project_dir / "options.json", options)
+            job = app.state.jobs.start(project_id, "outline")
+        except HTTPException as exc:
+            shutil.rmtree(project_dir, ignore_errors=True)
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            errors.append({"filename": filename, "error": detail})
+            continue
+        except RuntimeError as exc:
+            shutil.rmtree(project_dir, ignore_errors=True)
+            errors.append({"filename": filename, "error": str(exc)})
+            continue
+        except Exception as exc:  # noqa: BLE001 - 单个文件失败不影响整批
+            shutil.rmtree(project_dir, ignore_errors=True)
+            errors.append({"filename": filename, "error": f"创建项目失败：{exc}"})
+            continue
+        created.append({"project_id": project_id, "filename": filename, "job": job.as_dict()})
+    return {
+        "projects": created,
+        "project_ids": [item["project_id"] for item in created],
+        "errors": errors,
+        "created": len(created),
+        "failed": len(errors),
+    }
 
 
 class LoginRequest(BaseModel):
@@ -1155,6 +1461,7 @@ def _status_fingerprint(data: dict) -> str:
         data.get("preview_url"),
         data.get("has_deck"),
         data.get("has_pptx"),
+        data.get("template"),
         (data.get("qa") or {}).get("passed"),
         len(data.get("pages") or ()),
         len(data.get("slides") or ()),
@@ -1533,6 +1840,7 @@ async def project_status(project_id: str) -> dict:
     result: dict = {
         "project_id": project_id,
         "job": job.as_dict() if job else None,
+        "template": _project_template_status(project_id),
     }
     try:
         project = _project(project_id)
@@ -2152,10 +2460,58 @@ async def generate(project_id: str) -> dict:
             raise HTTPException(400, "请先批准大纲")
         _options(project_id)
         try:
+            _project_template_path(project_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        try:
             job = app.state.jobs.start(project_id, "generate")
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
     return {"job": job.as_dict()}
+
+
+class ProjectTemplate(BaseModel):
+    template_id: str | None = Field(default=None, max_length=64)
+
+
+@app.put("/api/projects/{project_id}/template", status_code=202)
+async def select_project_template(
+    project_id: str, body: ProjectTemplate, request: Request
+) -> dict:
+    """为项目选择或清除 PPTX 模板；已有渲染时按新模板重新渲染。"""
+    with _project_lock(project_id):
+        project_dir = _project_dir(project_id)
+        if _job_active(app.state.jobs.get(project_id)):
+            raise HTTPException(409, "任务运行中，请等待结束后再切换模板")
+        options_path = project_dir / "options.json"
+        if not options_path.is_file():
+            raise HTTPException(404, "项目参数不存在")
+        options = _read_options(project_id)
+        template_id = (body.template_id or "").strip()
+        template = _selectable_template(request, template_id) if template_id else None
+        if template:
+            options["template_id"] = template_id
+            options["template_name"] = str(template.get("name") or "")
+        else:
+            options.pop("template_id", None)
+            options.pop("template_name", None)
+        write_json_atomic(options_path, options)
+        try:
+            project = _project(project_id)
+        except HTTPException:
+            project = None
+        job = None
+        if project is not None and project.deck is not None and project.render is not None:
+            if _generation_phase(project, project_dir) in (None, "preview", "rerender"):
+                try:
+                    job = app.state.jobs.start(project_id, "rerender")
+                except RuntimeError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+    return {
+        "project_id": project_id,
+        "template": _project_template_status(project_id),
+        "job": job.as_dict() if job else None,
+    }
 
 
 @app.post("/api/projects/{project_id}/approve-export")

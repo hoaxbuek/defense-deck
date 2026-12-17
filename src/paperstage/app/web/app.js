@@ -11,6 +11,7 @@
   const PROJECT_PATTERN = /^[0-9a-f]{12}$/;
   const POLL_INTERVAL = 1300;
   const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+  const MAX_TEMPLATE_BYTES = 50 * 1024 * 1024;
   const MAX_BULLETS = 8;
   const TAB_ORDER = ["outline", "deck", "slide", "audit"];
 
@@ -72,6 +73,10 @@
     pacingKey: "",
     recentKey: "",
     rehearsalKey: "",
+    templates: [],
+    templateLibraryKey: "",
+    templateSelect: "",
+    templateBusy: false,
     lightboxIndex: 0,
     lightboxReturn: null,
     presenter: null,
@@ -231,6 +236,7 @@
       regenerate_slide: t("job.regenerate_slide"),
       restore_slide: t("job.restore_slide"),
       vision_qa: t("job.vision_qa"),
+      rerender: t("job.rerender"),
     };
     JOB_STATUS_LABELS = {
       queued: t("job_status.queued"),
@@ -275,6 +281,11 @@
       vision_qa: [
         ["vision_qa", t("step.vision_qa")],
         ["qa", t("step.vision_merge")],
+      ],
+      rerender: [
+        ["render", t("step.render")],
+        ["qa", t("step.qa")],
+        ["preview", t("step.preview")],
       ],
     };
     LAYOUT_LABELS = {
@@ -391,6 +402,7 @@
     state.comments = null;
     state.commentsSlideId = "";
     state.commentsProject = "";
+    state.templateLibraryKey = "";
     render(state.data || { stage: "draft" });
   }
 
@@ -518,6 +530,17 @@
   const recentPanel = $("recentPanel");
   const recentCount = $("recentCount");
   const recentList = $("recentList");
+  const templateLibrary = $("templateLibrary");
+  const templateCount = $("templateCount");
+  const templateInput = $("templateInput");
+  const templateUploadButton = $("templateUploadButton");
+  const templateUploadStatus = $("templateUploadStatus");
+  const templateError = $("templateError");
+  const templateProjectStatus = $("templateProjectStatus");
+  const clearTemplateButton = $("clearTemplateButton");
+  const templateEmpty = $("templateEmpty");
+  const templateList = $("templateList");
+  const templateSelect = $("templateSelect");
   const tableOcr = $("tableOcr");
   const generateImages = $("generateImages");
   const offlineBox = $("offline");
@@ -734,6 +757,236 @@
     window.location.assign(`${window.location.pathname}?project=${projectId}`);
   }
 
+  /* ------------------------------------------------------------------ PPTX 模板库 */
+
+  function showTemplateError(message) {
+    const text = String(message || "");
+    templateError.textContent = text;
+    templateError.hidden = !text;
+  }
+
+  function templateNumber(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "0";
+    return String(Number(number.toFixed(2)));
+  }
+
+  function renderTemplateProjectStatus() {
+    const info = state.data && state.data.template ? state.data.template : null;
+    const active = Boolean(state.projectId && info && info.template_id);
+    templateProjectStatus.hidden = !active;
+    clearTemplateButton.hidden = !active;
+    clearTemplateButton.disabled = state.busy || state.templateBusy;
+    if (!active) {
+      setText(templateProjectStatus, "");
+      templateProjectStatus.dataset.tone = "";
+      return;
+    }
+    const name = info.name || info.template_id;
+    setText(
+      templateProjectStatus,
+      info.missing ? t("template.missing", { name }) : t("template.current", { name }),
+    );
+    templateProjectStatus.dataset.tone = info.missing ? "error" : "";
+  }
+
+  function renderTemplateSelect() {
+    const options = [html`<option value="">${t("template.none")}</option>`];
+    state.templates.forEach((item) => {
+      options.push(html`<option value="${item.template_id}">${item.name}</option>`);
+    });
+    templateSelect.innerHTML = interpolate(join(options));
+    const current = state.templateSelect || "";
+    templateSelect.value = state.templates.some((item) => item.template_id === current) ? current : "";
+    state.templateSelect = templateSelect.value;
+  }
+
+  function renderTemplateLibrary() {
+    const projectInfo = (state.data && state.data.template) || null;
+    const key = JSON.stringify([
+      state.lang,
+      state.projectId,
+      projectInfo,
+      state.busy,
+      state.templateBusy,
+      state.templates.map((item) => [item.template_id, item.name, item.slide_count]),
+    ]);
+    if (key === state.templateLibraryKey) return;
+    state.templateLibraryKey = key;
+    setText(templateCount, t("template.count", { count: state.templates.length }));
+    templateEmpty.hidden = state.templates.length > 0;
+    templateUploadButton.disabled = state.templateBusy;
+    renderTemplateProjectStatus();
+    renderTemplateSelect();
+    const activeId = projectInfo && projectInfo.template_id ? projectInfo.template_id : "";
+    templateList.innerHTML = state.templates.map((item) => {
+      const layouts = Array.isArray(item.layouts) ? item.layouts : [];
+      const layoutNames = layouts.length
+        ? layouts.slice(0, 4).join(t("list.comma")) + (layouts.length > 4 ? "…" : "")
+        : t("template.layouts_none");
+      const tokens = Array.isArray(item.tokens) ? item.tokens : [];
+      const placeholderCount = Number(item.placeholder_count) || 0;
+      const meta = t("template.meta", {
+        count: Number(item.slide_count) || 0,
+        width: templateNumber(item.width_inches),
+        height: templateNumber(item.height_inches),
+      });
+      const markers = [];
+      if (tokens.length) {
+        markers.push(t("template.tokens", {
+          names: tokens.map((name) => `{{${name}}}`).join(t("list.comma")),
+        }));
+      }
+      if (placeholderCount) markers.push(t("template.placeholders", { count: placeholderCount }));
+      const isActive = Boolean(activeId && item.template_id === activeId);
+      return String(html`
+        <li class="template-item${isActive ? " is-active" : ""}" data-template-id="${item.template_id}">
+          <div class="template-info">
+            <strong class="template-name">${item.name}</strong>
+            <span class="template-meta">${meta}</span>
+            <span class="template-meta">${t("template.layouts", { names: layoutNames })}</span>
+            <span class="template-meta">${markers.length ? markers.join(" · ") : t("template.no_markers")}</span>
+          </div>
+          <div class="template-actions">
+            ${isActive
+              ? html`<span class="template-active">${t("template.in_use")}</span>`
+              : state.projectId
+                ? html`<button class="btn btn-quiet template-use" type="button" data-use-template="${item.template_id}">${t("template.use_project")}</button>`
+                : ""}
+            <button class="btn btn-quiet recent-delete" type="button" data-delete-template="${item.template_id}"
+                    aria-label="${t("template.delete_aria", { name: item.name })}">${t("template.delete")}</button>
+          </div>
+        </li>
+      `);
+    }).join("");
+    templateList.querySelectorAll("button").forEach((button) => {
+      button.disabled = state.busy || state.templateBusy;
+    });
+  }
+
+  async function loadTemplates() {
+    try {
+      const response = await fetch("/api/templates", { cache: "no-store" });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      state.templates = Array.isArray(data.templates) ? data.templates : [];
+      showTemplateError("");
+    } catch (error) {
+      state.templates = [];
+      showTemplateError(t("template.load_failed", { error: error.message || t("error.failed") }));
+    }
+    state.templateLibraryKey = "";
+    renderTemplateLibrary();
+  }
+
+  async function uploadTemplate() {
+    if (state.templateBusy) return;
+    const file = templateInput.files?.[0];
+    if (!file) return;
+    showTemplateError("");
+    let problem = "";
+    if (!/\.pptx$/i.test(file.name)) problem = t("template.error_extension");
+    else if (!file.size) problem = t("template.error_empty");
+    else if (file.size > MAX_TEMPLATE_BYTES) problem = t("template.error_too_large");
+    if (problem) {
+      showTemplateError(problem);
+      templateInput.value = "";
+      return;
+    }
+    state.templateBusy = true;
+    state.templateLibraryKey = "";
+    setText(templateUploadStatus, t("template.uploading"));
+    templateUploadButton.disabled = true;
+    renderTemplateLibrary();
+    try {
+      const body = new FormData();
+      body.append("template", file);
+      const response = await fetch("/api/templates", { method: "POST", body });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      const uploaded = data.template || {};
+      await loadTemplates();
+      if (uploaded.template_id) {
+        state.templateSelect = uploaded.template_id;
+        renderTemplateSelect();
+        showNotice(t("template.uploaded", { name: uploaded.name || uploaded.filename || "" }));
+      }
+    } catch (error) {
+      showTemplateError(error.message || t("error.failed"));
+    } finally {
+      state.templateBusy = false;
+      templateInput.value = "";
+      setText(templateUploadStatus, "");
+      state.templateLibraryKey = "";
+      renderTemplateLibrary();
+    }
+  }
+
+  async function deleteTemplate(button) {
+    const templateId = button.dataset.deleteTemplate;
+    if (!templateId || state.templateBusy) return;
+    const item = state.templates.find((entry) => entry.template_id === templateId);
+    const name = (item && item.name) || templateId;
+    if (!window.confirm(t("template.delete_confirm", { name }))) return;
+    showTemplateError("");
+    button.disabled = true;
+    try {
+      const response = await fetch(`/api/templates/${templateId}`, { method: "DELETE" });
+      if (!response.ok) throw new Error(await readError(response));
+      if (state.templateSelect === templateId) state.templateSelect = "";
+      await loadTemplates();
+      showNotice(t("template.deleted"));
+    } catch (error) {
+      showTemplateError(error.message || t("template.delete_failed"));
+      state.templateLibraryKey = "";
+      renderTemplateLibrary();
+    }
+  }
+
+  async function applyProjectTemplate(templateId) {
+    if (!state.projectId || state.busy || state.templateBusy) return;
+    const hasRender = Boolean(state.data && state.data.has_pptx);
+    if (hasRender && !window.confirm(t("template.apply_confirm"))) return;
+    showTemplateError("");
+    state.templateBusy = true;
+    state.templateLibraryKey = "";
+    renderTemplateLibrary();
+    try {
+      const response = await fetch(`/api/projects/${state.projectId}/template`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template_id: templateId || null }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      const info = data.template || {};
+      if (info.template_id) {
+        const matched = state.templates.find((item) => item.template_id === info.template_id);
+        showNotice(t("template.applied", {
+          name: (matched && matched.name) || info.name || info.template_id,
+        }));
+      } else {
+        showNotice(t("template.cleared"));
+      }
+      if (data.job) {
+        state.pollingJob = true;
+        renderJob(data.job);
+      }
+      state.templateBusy = false;
+      state.templateLibraryKey = "";
+      await fetchProject();
+      renderTemplateLibrary();
+    } catch (error) {
+      showTemplateError(error.message || t("template.apply_failed"));
+    } finally {
+      if (state.templateBusy) {
+        state.templateBusy = false;
+        state.templateLibraryKey = "";
+        renderTemplateLibrary();
+      }
+    }
+  }
+
   function setView(view) {
     state.view = view;
     document.body.dataset.view = view;
@@ -754,7 +1007,7 @@
 
   function setBusy(busy) {
     state.busy = busy;
-    startButton.disabled = busy || Boolean(paperProblem(fileInput.files?.[0]));
+    startButton.disabled = busy || Boolean(selectionProblem());
     renderOutlineLanguage(state.data);
     generateButton.disabled = busy;
     approveExportButton.disabled = busy;
@@ -764,6 +1017,9 @@
     if (saveButton) saveButton.disabled = busy;
     const resetButton = $("resetSlideButton");
     if (resetButton) resetButton.disabled = busy;
+    clearTemplateButton.disabled = busy || state.templateBusy;
+    state.templateLibraryKey = "";
+    renderTemplateLibrary();
   }
 
   function paperProblem(file) {
@@ -774,13 +1030,30 @@
     return "";
   }
 
+  function selectionProblem() {
+    const files = fileInput.files ? [...fileInput.files] : [];
+    if (!files.length) return t("upload.need_file");
+    for (const file of files) {
+      const problem = paperProblem(file);
+      if (problem) return problem;
+    }
+    return "";
+  }
+
   function updatePaperSelection() {
-    const file = fileInput.files?.[0];
-    const problem = file ? paperProblem(file) : "";
-    fileLabel.textContent = file ? file.name : t("upload.choose");
-    fileHint.textContent = file
-      ? `${(file.size / 1024 / 1024).toFixed(2)} ${t("upload.reselect")}`
-      : t("upload.hint");
+    const files = fileInput.files ? [...fileInput.files] : [];
+    const problem = files.length ? selectionProblem() : "";
+    if (files.length === 1) {
+      fileLabel.textContent = files[0].name;
+      fileHint.textContent = `${(files[0].size / 1024 / 1024).toFixed(2)} ${t("upload.reselect")}`;
+    } else if (files.length > 1) {
+      fileLabel.textContent = t("upload.multi_selected", { count: files.length });
+      const total = files.reduce((sum, file) => sum + file.size, 0) / 1024 / 1024;
+      fileHint.textContent = `${total.toFixed(2)} ${t("upload.reselect")}`;
+    } else {
+      fileLabel.textContent = t("upload.choose");
+      fileHint.textContent = t("upload.hint");
+    }
     paperError.textContent = problem;
     paperError.hidden = !problem;
     setBusy(state.busy);
@@ -2600,12 +2873,311 @@
   let rehearsal = null;
   let eventSource = null;
 
+  /* 浏览器语音辅助：题目朗读用 SpeechSynthesis，回答听写用 SpeechRecognition。
+     不支持时保持原有文字输入，并用当前界面语言说明原因。 */
+  const voice = {
+    utterance: null,
+    recognition: null,
+    speaking: false,
+    listening: false,
+    status: "",
+    tone: "",
+    baseText: "",
+    transcript: "",
+    joiner: "",
+  };
+
+  function speechSynthesisAvailable() {
+    return typeof window !== "undefined"
+      && Boolean(window.speechSynthesis)
+      && typeof window.SpeechSynthesisUtterance === "function";
+  }
+
+  function SpeechRecognitionClass() {
+    if (typeof window === "undefined") return null;
+    return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  }
+
+  function voiceStatus(text = "", tone = "") {
+    voice.status = text;
+    voice.tone = tone;
+    const status = rehearsalContent.querySelector("#rehearsalVoiceStatus");
+    if (status) {
+      setText(status, text);
+      status.dataset.tone = tone;
+    }
+  }
+
+  function updateVoiceControls() {
+    const speakButton = rehearsalContent.querySelector('[data-rehearsal="speak"]');
+    if (speakButton) {
+      setText(speakButton, voice.speaking ? t("rehearsal.stop_speaking") : t("rehearsal.speak_question"));
+      speakButton.setAttribute("aria-pressed", String(voice.speaking));
+    }
+    const dictateButton = rehearsalContent.querySelector('[data-rehearsal="dictate"]');
+    if (dictateButton) {
+      setText(dictateButton, voice.listening ? t("rehearsal.stop_dictating") : t("rehearsal.dictate"));
+      dictateButton.setAttribute("aria-pressed", String(voice.listening));
+    }
+    const status = rehearsalContent.querySelector("#rehearsalVoiceStatus");
+    if (status) {
+      setText(status, voice.status);
+      status.dataset.tone = voice.tone || "";
+    }
+  }
+
+  function stopSpeaking({ clear = true } = {}) {
+    const utterance = voice.utterance;
+    voice.utterance = null;
+    if (utterance) {
+      utterance.onstart = null;
+      utterance.onend = null;
+      utterance.onerror = null;
+    }
+    if (speechSynthesisAvailable()) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        /* 忽略朗读取消失败 */
+      }
+    }
+    voice.speaking = false;
+    if (clear) voiceStatus("");
+    updateVoiceControls();
+  }
+
+  function stopDictation({ clear = true } = {}) {
+    const recognition = voice.recognition;
+    voice.recognition = null;
+    voice.listening = false;
+    if (recognition) {
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        recognition.stop();
+      } catch {
+        /* 识别可能尚未启动 */
+      }
+      try {
+        recognition.abort();
+      } catch {
+        /* 忽略停止失败 */
+      }
+    }
+    if (clear) voiceStatus("");
+    updateVoiceControls();
+  }
+
+  function stopVoice() {
+    const utterance = voice.utterance;
+    voice.utterance = null;
+    if (utterance) {
+      utterance.onstart = null;
+      utterance.onend = null;
+      utterance.onerror = null;
+    }
+    if (speechSynthesisAvailable()) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        /* 忽略朗读取消失败 */
+      }
+    }
+    const recognition = voice.recognition;
+    voice.recognition = null;
+    if (recognition) {
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        recognition.abort();
+      } catch {
+        /* 忽略停止失败 */
+      }
+    }
+    voice.speaking = false;
+    voice.listening = false;
+    voice.status = "";
+    voice.tone = "";
+    voice.baseText = "";
+    voice.transcript = "";
+    const status = rehearsalContent.querySelector("#rehearsalVoiceStatus");
+    if (status) {
+      status.textContent = "";
+      status.dataset.tone = "";
+    }
+    updateVoiceControls();
+  }
+
+  function speakQuestion() {
+    if (!speechSynthesisAvailable()) {
+      voiceStatus(t("rehearsal.voice_speak_unsupported"), "error");
+      updateVoiceControls();
+      return;
+    }
+    if (voice.speaking) {
+      stopSpeaking();
+      return;
+    }
+    stopSpeaking({ clear: true });
+    const question = (rehearsal && rehearsal.attempt && rehearsal.attempt.question)
+      || (rehearsalContent.querySelector("#rehearsalQuestion")?.textContent || "");
+    if (!question.trim()) return;
+    const language = rehearsal && rehearsal.language === "en" ? "en" : "zh";
+    const utterance = new window.SpeechSynthesisUtterance(question);
+    utterance.lang = language === "en" ? "en-US" : "zh-CN";
+    utterance.rate = 1;
+    try {
+      const synth = window.speechSynthesis;
+      const voices = typeof synth.getVoices === "function" ? synth.getVoices() : [];
+      const prefix = language === "en" ? "en" : "zh";
+      const match = voices.find((item) => String(item.lang || "").toLowerCase() === utterance.lang.toLowerCase())
+        || voices.find((item) => String(item.lang || "").toLowerCase().startsWith(prefix));
+      if (match) utterance.voice = match;
+      voice.utterance = utterance;
+      utterance.onstart = () => {
+        if (voice.utterance !== utterance) return;
+        voice.speaking = true;
+        voiceStatus(t("rehearsal.speaking"));
+        updateVoiceControls();
+      };
+      utterance.onend = () => {
+        if (voice.utterance !== utterance) return;
+        voice.utterance = null;
+        voice.speaking = false;
+        voiceStatus("");
+        updateVoiceControls();
+      };
+      utterance.onerror = (event) => {
+        if (voice.utterance !== utterance) return;
+        voice.utterance = null;
+        voice.speaking = false;
+        voiceStatus(
+          t("rehearsal.speak_failed", { error: (event && event.error) || "error" }),
+          "error",
+        );
+        updateVoiceControls();
+      };
+      voice.speaking = true;
+      voiceStatus(t("rehearsal.speaking"));
+      synth.speak(utterance);
+      updateVoiceControls();
+    } catch (error) {
+      const failed = voice.utterance;
+      voice.utterance = null;
+      if (failed) {
+        failed.onstart = null;
+        failed.onend = null;
+        failed.onerror = null;
+      }
+      voice.speaking = false;
+      voiceStatus(
+        t("rehearsal.speak_failed", { error: (error && error.message) || "error" }),
+        "error",
+      );
+      updateVoiceControls();
+    }
+  }
+
+  function startDictation() {
+    const Recognition = SpeechRecognitionClass();
+    if (!Recognition) {
+      voiceStatus(t("rehearsal.voice_dictate_unsupported"), "error");
+      updateVoiceControls();
+      return;
+    }
+    if (voice.listening) {
+      stopDictation();
+      return;
+    }
+    stopSpeaking({ clear: true });
+    stopDictation({ clear: true });
+    const input = rehearsalContent.querySelector("#rehearsalAnswerInput");
+    if (!input || input.disabled) return;
+    let recognition;
+    try {
+      recognition = new Recognition();
+    } catch (error) {
+      voiceStatus(
+        t("rehearsal.dictate_failed", { error: (error && error.message) || "error" }),
+        "error",
+      );
+      updateVoiceControls();
+      return;
+    }
+    const language = rehearsal && rehearsal.language === "en" ? "en" : "zh";
+    recognition.lang = language === "en" ? "en-US" : "zh-CN";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    voice.baseText = input.value;
+    voice.transcript = "";
+    voice.joiner = language === "en" ? " " : "";
+    recognition.onresult = (event) => {
+      if (voice.recognition !== recognition) return;
+      let finalText = "";
+      let interimText = "";
+      const results = event.results || [];
+      for (let index = 0; index < results.length; index += 1) {
+        const result = results[index];
+        const text = (result && result[0] && result[0].transcript) || "";
+        if (result && result.isFinal) finalText += text;
+        else interimText += text;
+      }
+      voice.transcript = finalText;
+      const target = rehearsalContent.querySelector("#rehearsalAnswerInput");
+      if (!target) return;
+      const base = voice.baseText;
+      const joiner = base && !/\s$/.test(base) ? voice.joiner : "";
+      target.value = `${base}${joiner}${finalText}${interimText}`;
+    };
+    recognition.onerror = (event) => {
+      if (voice.recognition !== recognition) return;
+      const code = (event && event.error) || "unknown";
+      voice.recognition = null;
+      voice.listening = false;
+      if (code === "aborted") {
+        voiceStatus("");
+      } else if (code === "not-allowed" || code === "service-not-allowed") {
+        voiceStatus(t("rehearsal.dictate_denied"), "error");
+      } else {
+        voiceStatus(t("rehearsal.dictate_failed", { error: code }), "error");
+      }
+      updateVoiceControls();
+    };
+    recognition.onend = () => {
+      if (voice.recognition !== recognition) return;
+      voice.recognition = null;
+      voice.listening = false;
+      if (voice.tone !== "error") voiceStatus("");
+      updateVoiceControls();
+      const target = rehearsalContent.querySelector("#rehearsalAnswerInput");
+      if (target) target.focus();
+    };
+    voice.recognition = recognition;
+    voice.listening = true;
+    voiceStatus(t("rehearsal.listening"));
+    try {
+      recognition.start();
+    } catch (error) {
+      voice.recognition = null;
+      voice.listening = false;
+      voiceStatus(
+        t("rehearsal.dictate_failed", { error: (error && error.message) || "error" }),
+        "error",
+      );
+    }
+    updateVoiceControls();
+  }
+
   function rehearsalNotice(text = "", tone = "") {
     setText(rehearsalStatus, text);
     rehearsalStatus.dataset.tone = tone;
   }
 
   async function openRehearsal(detail) {
+    stopVoice();
     rehearsal = {
       url: `/api/projects/${state.projectId}/slides/${detail.slide.slide_id}/rehearsal`,
       version: detail.version,
@@ -2621,6 +3193,7 @@
   async function requestRehearsal(suffix = "", body) {
     const active = rehearsal;
     if (!active || active.busy) return;
+    stopVoice();
     const controls = [...rehearsalContent.querySelectorAll("button, textarea")];
     active.busy = true;
     controls.forEach(control => { control.disabled = true; });
@@ -2653,6 +3226,7 @@
   }
 
   function renderRehearsal({ attempt, language }) {
+    stopVoice();
     const english = language === "en";
     if (!attempt) {
       rehearsalContent.innerHTML = html`
@@ -2665,6 +3239,8 @@
     }
     const turns = attempt.turns || [];
     const sources = attempt.sources || [];
+    const synthReady = speechSynthesisAvailable();
+    const recognitionReady = Boolean(SpeechRecognitionClass());
     rehearsalContent.innerHTML = html`
       ${turns.length ? html`<ol class="rehearsal-turns">${join(turns.map((turn, index) => html`
         <li class="rehearsal-turn">
@@ -2680,10 +3256,19 @@
       `))}</ol>` : ""}
       ${attempt.question ? html`
         <form id="rehearsalAnswer">
+          ${synthReady || recognitionReady ? html`
+            <div class="rehearsal-voice" role="group" aria-label="${t("rehearsal.voice_aria")}">
+              ${synthReady ? html`<button class="btn btn-quiet" type="button" data-rehearsal="speak" aria-pressed="false">${t("rehearsal.speak_question")}</button>` : ""}
+              ${recognitionReady ? html`<button class="btn btn-quiet" type="button" data-rehearsal="dictate" aria-pressed="false">${t("rehearsal.dictate")}</button>` : ""}
+              <span class="rehearsal-voice-status" id="rehearsalVoiceStatus" role="status" aria-live="polite"></span>
+            </div>
+            ${!synthReady ? html`<p class="field-hint">${t("rehearsal.voice_speak_unsupported")}</p>` : ""}
+            ${!recognitionReady ? html`<p class="field-hint">${t("rehearsal.voice_dictate_unsupported")}</p>` : ""}
+          ` : html`<p class="field-hint">${t("rehearsal.voice_both_unsupported")}</p>`}
           <label class="field">
             <span class="detail-meta">${t("rehearsal.round_progress", { current: turns.length + 1, total: attempt.round_count })}</span>
-            <span class="field-label" lang="${language}">${attempt.question}</span>
-            <textarea name="answer" rows="4" maxlength="2000" lang="${language}"
+            <span class="field-label" id="rehearsalQuestion" lang="${language}">${attempt.question}</span>
+            <textarea name="answer" id="rehearsalAnswerInput" rows="4" maxlength="2000" lang="${language}"
                       placeholder="${english ? t("rehearsal.answer_placeholder_en") : t("rehearsal.answer_placeholder")}" required></textarea>
           </label>
           <button class="btn btn-primary" type="submit">${t("rehearsal.submit")}</button>
@@ -2710,7 +3295,10 @@
   }
 
   rehearsalDialog.addEventListener("close", () => {
-    if (!rehearsalDialog.open) rehearsal = null;
+    if (!rehearsalDialog.open) {
+      stopVoice();
+      rehearsal = null;
+    }
   });
   rehearsalContent.addEventListener("submit", event => {
     event.preventDefault();
@@ -2722,6 +3310,7 @@
       input.focus();
       return;
     }
+    stopVoice();
     requestRehearsal("/answer", {
       attempt_id: rehearsal.attempt.attempt_id,
       round: rehearsal.attempt.turns.length + 1,
@@ -2739,6 +3328,10 @@
         item.querySelector("summary").focus();
         item.scrollIntoView({ block: "nearest" });
       }
+    } else if (button.dataset.rehearsal === "speak") {
+      speakQuestion();
+    } else if (button.dataset.rehearsal === "dictate") {
+      startDictation();
     } else if (button.dataset.rehearsal === "reload") {
       requestRehearsal();
     } else if (button.dataset.rehearsal === "start") {
@@ -3125,6 +3718,7 @@
     renderDeck(data);
     const reloaded = renderSlidePicker(data);
     renderAudit(data);
+    renderTemplateLibrary();
 
     const showSkeleton =
       (Boolean(state.projectId) && !state.hydrated) || (active && !hasContent);
@@ -3273,6 +3867,7 @@
     state.commentsSlideId = "";
     state.commentsProject = "";
     state.commentsRequest += 1;
+    state.templateLibraryKey = "";
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -3289,10 +3884,69 @@
 
   /* ------------------------------------------------------------------ 事件 */
 
+  function activateProject(projectId, job) {
+    state.projectId = projectId;
+    state.hydrated = false;
+    state.fetchError = "";
+    state.tab = "outline";
+    state.tabTouched = false;
+    state.slideId = "";
+    state.slidePart = 1;
+    state.loadedSlideId = "";
+    state.slideListKey = "";
+    state.galleryKey = "";
+    state.outlineKey = "";
+    state.qaKey = "";
+    state.overviewKey = "";
+    state.gallery = [];
+    state.slideDetail = null;
+    state.pendingSlideReload = false;
+    state.auditKey = "";
+    state.auditStructureReady = false;
+    state.auditLoading = false;
+    state.timeline = null;
+    state.auditRuns = [];
+    state.diffFrom = "__auto__";
+    state.diffTo = "";
+    state.diffSlide = "";
+    state.diffData = null;
+    state.diffRequest += 1;
+    state.comments = null;
+    state.commentsSlideId = "";
+    state.commentsProject = "";
+    state.commentsRequest += 1;
+    state.templateLibraryKey = "";
+    clearSlideReview();
+    showNotice("");
+    try {
+      localStorage.setItem(STORAGE_KEY, state.projectId);
+    } catch {
+      /* 忽略存储失败 */
+    }
+    history.replaceState({}, "", `?project=${state.projectId}`);
+    setSourceCollapsed(true);
+    setView("canvas");
+    render({ project_id: state.projectId, job, stage: "draft", outline: [] });
+    schedulePoll();
+  }
+
+  function batchNotice(created, errors) {
+    if (!errors.length) return t("batch.created", { count: created });
+    const details = errors.slice(0, 3)
+      .map((item) => `${item.filename || "?"}: ${item.error || t("error.failed")}`)
+      .join(t("list.separator"));
+    return t("batch.partial", { created, failed: errors.length, details });
+  }
+
   projectForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const file = fileInput.files?.[0];
-    const problem = paperProblem(file);
+    const files = fileInput.files ? [...fileInput.files] : [];
+    if (!files.length) {
+      paperError.textContent = t("upload.need_file");
+      paperError.hidden = false;
+      return;
+    }
+    const problem = files.map(paperProblem).find(Boolean) || "";
     if (problem) {
       paperError.textContent = problem;
       paperError.hidden = false;
@@ -3302,8 +3956,10 @@
 
     beginAction();
     errorPanel.hidden = true;
+    const batch = files.length > 1;
     const body = new FormData();
-    body.append("paper", file);
+    if (batch) files.forEach((file) => body.append("papers", file));
+    else body.append("paper", files[0]);
     body.append("audience", $("audience").value.trim() || t("audience.default"));
     body.append("duration_seconds", $("duration").value);
     body.append("writer_mode", writerMode.value);
@@ -3312,55 +3968,33 @@
     body.append("generate_images", String(generateImages.checked));
     body.append("revision_rounds", $("revisionRounds").value);
     body.append("offline", String(offlineBox.checked));
+    if (templateSelect.value) body.append("template_id", templateSelect.value);
 
     try {
-      const response = await fetch("/api/projects", { method: "POST", body });
+      const response = await fetch(batch ? "/api/projects/batch" : "/api/projects", {
+        method: "POST",
+        body,
+      });
       if (!response.ok) throw new Error(await readError(response));
       const data = await response.json();
 
-      state.projectId = data.project_id;
-      state.hydrated = false;
-      state.fetchError = "";
-      state.tab = "outline";
-      state.tabTouched = false;
-      state.slideId = "";
-      state.slidePart = 1;
-      state.loadedSlideId = "";
-      state.slideListKey = "";
-      state.galleryKey = "";
-      state.outlineKey = "";
-      state.qaKey = "";
-      state.overviewKey = "";
-      state.gallery = [];
-      state.slideDetail = null;
-      state.pendingSlideReload = false;
-      state.auditKey = "";
-      state.auditStructureReady = false;
-      state.auditLoading = false;
-      state.timeline = null;
-      state.auditRuns = [];
-      state.diffFrom = "__auto__";
-      state.diffTo = "";
-      state.diffSlide = "";
-      state.diffData = null;
-      state.diffRequest += 1;
-      state.comments = null;
-      state.commentsSlideId = "";
-      state.commentsProject = "";
-      state.commentsRequest += 1;
-      clearSlideReview();
-      showNotice("");
-      try {
-        localStorage.setItem(STORAGE_KEY, state.projectId);
-      } catch {
-        /* 忽略存储失败 */
+      if (batch) {
+        const created = Array.isArray(data.projects) ? data.projects : [];
+        const errors = Array.isArray(data.errors) ? data.errors : [];
+        if (!created.length) {
+          const details = errors.slice(0, 3)
+            .map((item) => `${item.filename || "?"}: ${item.error || t("error.failed")}`)
+            .join(t("list.separator"));
+          throw new Error(details
+            ? t("batch.all_failed", { details })
+            : t("batch.all_failed_generic"));
+        }
+        activateProject(created[0].project_id, created[0].job);
+        showNotice(batchNotice(created.length, errors));
+        loadRecent();
+      } else {
+        activateProject(data.project_id, data.job);
       }
-      history.replaceState({}, "", `?project=${state.projectId}`);
-
-      setSourceCollapsed(true);
-      setView("canvas");
-      render({ project_id: state.projectId, job: data.job, stage: "draft", outline: [] });
-      schedulePoll();
     } catch (error) {
       state.fetchError = error.message;
       errorPanel.hidden = false;
@@ -3501,6 +4135,25 @@
   fileInput.addEventListener("change", updatePaperSelection);
   offlineBox.addEventListener("change", syncWriterCapabilities);
   writerMode.addEventListener("change", syncWriterCapabilities);
+  templateUploadButton.addEventListener("click", () => {
+    if (!state.templateBusy) templateInput.click();
+  });
+  templateInput.addEventListener("change", () => {
+    if (templateInput.files && templateInput.files.length) uploadTemplate();
+  });
+  templateSelect.addEventListener("change", () => {
+    state.templateSelect = templateSelect.value;
+  });
+  templateList.addEventListener("click", (event) => {
+    const use = event.target.closest("[data-use-template]");
+    if (use) {
+      applyProjectTemplate(use.dataset.useTemplate);
+      return;
+    }
+    const remove = event.target.closest("[data-delete-template]");
+    if (remove) deleteTemplate(remove);
+  });
+  clearTemplateButton.addEventListener("click", () => applyProjectTemplate(""));
 
   ["dragenter", "dragover"].forEach((name) =>
     dropzone.addEventListener(name, (event) => {
@@ -3515,10 +4168,10 @@
     }),
   );
   dropzone.addEventListener("drop", (event) => {
-    const file = event.dataTransfer?.files?.[0];
-    if (!file || state.busy) return;
+    const files = [...(event.dataTransfer?.files || [])];
+    if (!files.length || state.busy) return;
     const selection = new DataTransfer();
-    selection.items.add(file);
+    files.forEach((file) => selection.items.add(file));
     fileInput.files = selection.files;
     updatePaperSelection();
   });
@@ -3710,6 +4363,7 @@
     updatePaperSelection();
     setSourceCollapsed(Boolean(state.projectId));
     loadRecent();
+    loadTemplates();
     render({ stage: "draft" });
     if (queryProject && !PROJECT_PATTERN.test(queryProject)) {
       // 链接里的项目编号不合法：改用本地记住的项目，并把地址栏改回可用状态。
