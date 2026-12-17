@@ -1,7 +1,7 @@
 import pytest
 
-from defense_deck.extraction.paper import LocalPaperExtractor
-from defense_deck.domain.models import EvidenceKind
+from paperstage.features.outline.paper import LocalPaperExtractor
+from paperstage.domain.models import EvidenceKind
 
 
 def test_extract_docx_sections_and_table(tmp_path) -> None:
@@ -70,6 +70,57 @@ def test_extract_docx_keeps_full_table_caption(tmp_path) -> None:
         if item.figure_label == "表 2" and item.summary.startswith("Table 2:")
     )
     assert item.summary == caption
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["merged", "marked"])
+def test_extract_docx_preserves_numeric_header_structure(tmp_path, marked):
+    from docx import Document
+    from docx.oxml import OxmlElement
+
+    from paperstage.rendering.charts import NativeChartPlanner
+
+    document = Document()
+    table = document.add_table(rows=4, cols=3)
+    for row, values in zip(table.rows, [
+        ["方法", "准确率", "准确率"], ["", "2023", "2024"], ["A", "91", "93"], ["B", "92", "94"],
+    ], strict=True):
+        for cell, text in zip(row.cells, values, strict=True):
+            cell.text = text
+    if marked:
+        for row in table.rows[:2]:
+            row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+    else:
+        table.cell(0, 1).merge(table.cell(0, 2)).text = "准确率"
+    path = tmp_path / "grouped.docx"
+    document.save(path)
+
+    item = LocalPaperExtractor().extract(path).by_kind(EvidenceKind.TABLE)[0]
+    assert item.table_header_rows == 2
+    result = NativeChartPlanner.extract("实验结果", item.table_rows, header_depth=item.table_header_rows)
+    assert [series.name for series in result.series] == ["准确率 2023", "准确率 2024"]
+    assert [fact.row for fact in result.series[0].cells] == [3, 4]
+
+
+def test_single_merged_header_keeps_first_result_in_chart(tmp_path):
+    from docx import Document
+
+    from paperstage.rendering.charts import NativeChartPlanner
+
+    document = Document()
+    table = document.add_table(rows=4, cols=3)
+    table.cell(0, 0).text = "方法"
+    table.cell(0, 1).merge(table.cell(0, 2)).text = "准确率"
+    for index, name in enumerate(("Baseline", "A", "B"), start=1):
+        for cell, text in zip(table.rows[index].cells, [name, str(index * 10), str(index * 20)], strict=True):
+            cell.text = text
+    path = tmp_path / "single-header.docx"
+    document.save(path)
+
+    item = LocalPaperExtractor().extract(path).by_kind(EvidenceKind.TABLE)[0]
+    assert item.table_header_rows == 1
+    result = NativeChartPlanner.extract("实验结果", item.table_rows, header_depth=item.table_header_rows)
+    assert result.categories == ("Baseline", "A", "B")
+    assert result.series[0].cells[0].row == 2
 
 
 def test_extract_pdf_pages_and_sections(tmp_path) -> None:

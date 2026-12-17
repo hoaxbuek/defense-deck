@@ -2,13 +2,13 @@ import json
 
 from PIL import Image
 
-from defense_deck.domain.models import (
+from paperstage.domain.models import (
     EvidenceIndex,
     EvidenceItem,
     EvidenceKind,
     PaperMeta,
 )
-from defense_deck.agents.table_reader import TableReader, transcribe_tables
+from paperstage.features.writing.table_reader import TableReader, transcribe_tables
 
 
 def test_table_reader_parses_rows(tmp_path) -> None:

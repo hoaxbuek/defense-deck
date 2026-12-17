@@ -3,7 +3,7 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "defense-deck"
+name = "paperstage"
 version = "0.1.0"
 description = "多 Agent 论文答辩 PPT 生成与预答辩骨架"
 requires-python = ">=3.11"
@@ -26,11 +26,11 @@ screenshots = ["pywin32>=306; sys_platform == 'win32'"]
 dev = ["pytest>=8,<10"]
 
 [project.scripts]
-defense-deck = "defense_deck.app.cli:main"
-defense-deck-web = "defense_deck.app.web:main"
+paperstage = "paperstage.app.cli:main"
+paperstage-web = "paperstage.app.web:main"
 
 [tool.setuptools.package-data]
-defense_deck = ["app/web/*"]
+paperstage = ["app/web/*", "app/web/locales/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

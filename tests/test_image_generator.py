@@ -2,9 +2,9 @@ import json
 
 from PIL import Image
 
-from defense_deck.llm.chat import ChatClient
-from defense_deck.agents.slide_agents import VisualSlideAgent
-from defense_deck.domain.models import (
+from paperstage.llm.chat import ChatClient
+from paperstage.features.writing.slide_agents import VisualSlideAgent
+from paperstage.domain.models import (
     DesignTokens,
     EvidenceIndex,
     EvidenceItem,

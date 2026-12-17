@@ -3,8 +3,8 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from defense_deck.extraction.paper import LocalPaperExtractor
-from defense_deck.domain.models import EvidenceIndex
+from paperstage.features.outline.paper import LocalPaperExtractor
+from paperstage.domain.models import EvidenceIndex
 
 from .human import load_human_scores, merge_human_scores
 from .real_cases import REAL_CASES
@@ -15,7 +15,7 @@ def _download(url: str, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "defense-deck-eval/0.1"},
+        headers={"User-Agent": "paperstage-eval/0.1"},
     )
     with urllib.request.urlopen(request, timeout=60) as response:
         path.write_bytes(response.read())

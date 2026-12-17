@@ -1,10 +1,10 @@
 from pathlib import Path
 
-from defense_deck.agents.revision import (
+from paperstage.features.slide_review.revision import (
     HeuristicSlideReviser,
     RevisionLoop,
 )
-from defense_deck.domain.models import (
+from paperstage.domain.models import (
     DeckSpec,
     DefenseQuestion,
     ExaminerReport,
@@ -13,8 +13,8 @@ from defense_deck.domain.models import (
     SlideReceipt,
     TextFrameReceipt,
 )
-from defense_deck.fixtures.demo import build_demo_project
-from defense_deck.rendering.qa import RenderQA
+from paperstage.fixtures.demo import build_demo_project
+from paperstage.rendering.qa import RenderQA
 
 
 class FakeRenderer:
@@ -91,7 +91,7 @@ def test_revision_loop_can_use_examiner_question(tmp_path) -> None:
         HeuristicSlideReviser(),
         FakeRenderer(),
         RenderQA(require_screenshots=False),
-        max_rounds=1,
+        max_rounds=3,
         use_examiner=True,
     )
 
@@ -100,6 +100,8 @@ def test_revision_loop_can_use_examiner_question(tmp_path) -> None:
     assert outcome.revisions
     assert outcome.revisions[0].trigger == "Examiner"
     assert "预答辩准备" in outcome.deck.slides[0].speaker_notes
+    assert outcome.renders == 2
+    assert len(outcome.revisions) == 1
 
 
 def test_revision_loop_can_be_disabled(tmp_path) -> None:

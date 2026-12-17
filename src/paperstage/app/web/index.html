@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="PaperStage 论文答辩工作台：上传论文，审阅大纲，生成并逐页校对答辩稿。">
+  <title>PaperStage · 论文答辩工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23f6f5f1'/%3E%3Crect x='3.5' y='3.5' width='9' height='9' fill='none' stroke='%230e5b57' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/presenter.css">
+</head>
+<body data-view="canvas">
+  <a class="skip-link" href="#canvas">跳到工作区</a>
+
+  <header class="topbar">
+    <div class="topbar-identity">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">PaperStage</span>
+      </a>
+      <span class="topbar-rule" aria-hidden="true"></span>
+      <p class="topbar-title" id="projectTitle">尚未建立项目</p>
+    </div>
+    <div class="topbar-meta">
+      <code class="chip" id="projectChip" hidden></code>
+      <span class="status-tag" id="stageTag" data-state="idle" role="status">未开始</span>
+      <button class="btn btn-quiet lang-toggle" id="langButton" type="button" lang="en">EN</button>
+      <button class="btn btn-quiet" id="logoutButton" type="button" hidden>退出登录</button>
+      <button class="btn btn-quiet" id="refreshButton" type="button">刷新状态</button>
+      <button class="btn btn-quiet" id="newProjectButton" type="button" hidden>新建项目</button>
+    </div>
+  </header>
+
+  <p class="notice" id="noticeBar" role="status" hidden></p>
+
+  <nav class="stagerail" aria-label="答辩稿制作进度">
+    <ol id="stageRail">
+      <li data-step="paper">
+        <span class="rail-index">01</span>
+        <span class="rail-name">论文</span>
+        <span class="rail-note">上传与参数</span>
+      </li>
+      <li data-step="outline">
+        <span class="rail-index">02</span>
+        <span class="rail-name">大纲</span>
+        <span class="rail-note">审阅并批准</span>
+      </li>
+      <li data-step="deck">
+        <span class="rail-index">03</span>
+        <span class="rail-name">成稿</span>
+        <span class="rail-note">单页与截图</span>
+      </li>
+      <li data-step="qa">
+        <span class="rail-index">04</span>
+        <span class="rail-name">质检</span>
+        <span class="rail-note">版式与预答辩</span>
+      </li>
+      <li data-step="delivery">
+        <span class="rail-index">05</span>
+        <span class="rail-name">交付</span>
+        <span class="rail-note">批准并下载</span>
+      </li>
+    </ol>
+  </nav>
+
+  <div class="viewswitch" id="viewSwitch" role="group" aria-label="面板切换">
+    <button type="button" data-view-btn="source" aria-pressed="false">来源</button>
+    <button type="button" data-view-btn="canvas" aria-pressed="true">画布</button>
+    <button type="button" data-view-btn="inspector" aria-pressed="false">检查器</button>
+  </div>
+
+  <main class="workbench">
+
+    <section class="source" id="sourcePanel" aria-labelledby="sourceHeading" data-collapsed="false">
+      <header class="source-head">
+        <div class="source-heading">
+          <h2 class="eyebrow" id="sourceHeading">来源与参数</h2>
+          <p class="source-lead" id="sourceLead">上传论文，设定受众与时长，然后生成答辩大纲。</p>
+        </div>
+        <button class="btn btn-quiet" id="sourceToggle" type="button" aria-expanded="true" aria-controls="sourceBody">收起</button>
+      </header>
+
+      <div class="source-body" id="sourceBody">
+        <form id="projectForm" class="source-form" novalidate>
+          <div class="source-file">
+            <label class="dropzone" id="dropzone" for="paperInput">
+              <input id="paperInput" name="paper" type="file" class="visually-hidden"
+                     accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+              <span class="drop-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 16V4m0 0L8 8m4-4 4 4"/>
+                  <path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>
+                </svg>
+              </span>
+              <span class="drop-title" id="fileLabel">选择或拖入论文</span>
+              <span class="drop-hint" id="fileHint">PDF 或 DOCX · 单个文件不超过 50 MB</span>
+            </label>
+            <p class="field-error" id="paperError" role="alert" hidden></p>
+          </div>
+
+          <div class="field-grid">
+            <label class="field field-audience">
+              <span class="field-label">答辩受众</span>
+              <input id="audience" name="audience" type="text" value="答辩委员会" maxlength="60" autocomplete="off">
+            </label>
+            <label class="field">
+              <span class="field-label">目标时长（秒）</span>
+              <input id="duration" name="duration" type="number" min="60" max="3600" step="1" value="900" inputmode="numeric" required>
+            </label>
+            <label class="field">
+              <span class="field-label">Writer 模式</span>
+              <select id="writerMode" name="writerMode">
+                <option value="specialist" selected>专业分工</option>
+                <option value="unified">统一 Writer</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">并行 Writer</span>
+              <input id="workers" name="workers" type="number" min="1" max="8" step="1" value="3" inputmode="numeric" required>
+            </label>
+            <label class="field">
+              <span class="field-label">自动修订轮数</span>
+              <select id="revisionRounds" name="revisionRounds">
+                <option value="0" selected>关闭</option>
+                <option value="1">1 轮</option>
+                <option value="2">2 轮</option>
+                <option value="3">3 轮</option>
+              </select>
+            </label>
+
+            <fieldset class="field field-toggles">
+              <legend class="field-label">附加能力</legend>
+              <label class="checkline">
+                <input id="tableOcr" type="checkbox">
+                <span>表格 OCR 转原生表格</span>
+              </label>
+              <label class="checkline">
+                <input id="generateImages" type="checkbox">
+                <span>缺少插图时生成图片</span>
+              </label>
+              <label class="checkline">
+                <input id="offline" type="checkbox">
+                <span>离线规则模式</span>
+              </label>
+              <p class="field-hint" id="optionHint" role="status"></p>
+            </fieldset>
+          </div>
+
+          <div class="source-actions">
+            <button class="btn btn-primary" id="startButton" type="submit" disabled>生成答辩大纲</button>
+            <p class="fineprint">源文件与成稿保存在本机。在线模式会把选定的论文摘录或图表裁图发送给模型服务。</p>
+          </div>
+        </form>
+
+        <section class="recent" id="recentPanel" hidden>
+          <header class="recent-head">
+            <h3 class="eyebrow">最近项目</h3>
+            <span class="recent-count" id="recentCount"></span>
+          </header>
+          <ul class="recent-list" id="recentList"></ul>
+        </section>
+      </div>
+    </section>
+
+    <section class="canvas" id="canvas" aria-labelledby="canvasHeading" tabindex="-1">
+      <header class="canvas-head">
+        <div class="canvas-title">
+          <h1 id="canvasHeading">新的答辩稿</h1>
+          <p class="canvas-sub" id="canvasSub">上传论文后，这里会依次出现大纲、成稿和逐页审阅。</p>
+        </div>
+        <div class="tabs" role="tablist" aria-label="工作区视图" id="tabList">
+          <button type="button" role="tab" id="tabOutline" data-tab="outline" aria-controls="panelOutline" aria-selected="true">大纲</button>
+          <button type="button" role="tab" id="tabDeck" data-tab="deck" aria-controls="panelDeck" aria-selected="false" disabled>成稿</button>
+          <button type="button" role="tab" id="tabSlide" data-tab="slide" aria-controls="slideReview" aria-selected="false" disabled>单页</button>
+        </div>
+      </header>
+
+      <div class="canvas-body">
+        <div class="loading" id="loadingState" hidden aria-hidden="true">
+          <span class="skeleton w-40"></span>
+          <span class="skeleton w-90"></span>
+          <span class="skeleton w-70"></span>
+          <div class="skeleton-grid"><span></span><span></span><span></span></div>
+        </div>
+
+        <section class="empty" id="emptyState">
+          <p class="eyebrow">开始</p>
+          <h2>从一篇论文到一份可编辑的答辩稿</h2>
+          <ol class="empty-steps">
+            <li><span class="num">01</span><div><strong>解析论文证据</strong><p>抽取章节、图表与结果表格，逐条保留出处。</p></div></li>
+            <li><span class="num">02</span><div><strong>审阅并批准大纲</strong><p>确认每页主题、时长与证据数量后再继续。</p></div></li>
+            <li><span class="num">03</span><div><strong>生成成稿并逐页校对</strong><p>渲染 PPTX 与截图，检查版式、预答辩问题和数值证据。</p></div></li>
+          </ol>
+          <p class="empty-note">在「来源与参数」中选择论文文件即可开始。已有项目会随浏览器自动记住。</p>
+        </section>
+
+        <section class="error-panel" id="errorPanel" role="alert" hidden>
+          <p class="eyebrow eyebrow-danger">执行失败</p>
+          <h2>这一步没有完成</h2>
+          <p class="error-text" id="globalError"></p>
+          <div class="action-row">
+            <button class="btn" id="retryButton" type="button">重新读取状态</button>
+          </div>
+        </section>
+
+        <section class="tabpanel" id="panelOutline" role="tabpanel" aria-labelledby="tabOutline" hidden>
+          <header class="panel-head">
+            <div>
+              <h2 class="panel-title">答辩大纲</h2>
+              <p class="panel-note" id="outlineTotal"></p>
+            </div>
+            <span class="gate" id="outlineGate" data-state="pending">待审批</span>
+          </header>
+          <form class="outline-language" id="outlineLanguageForm" hidden>
+            <div class="outline-language-controls">
+              <label class="field">
+                <span class="field-label">PPT 语言</span>
+                <select id="outlineLanguage" aria-describedby="outlineLanguageHelp">
+                  <option value="zh">中文</option>
+                  <option value="en">English</option>
+                </select>
+              </label>
+              <button class="btn" id="changeOutlineLanguage" type="submit">重新生成大纲</button>
+            </div>
+            <label class="outline-language-model" id="outlineLanguageModelOption" hidden>
+              <input id="outlineLanguageModel" type="checkbox">
+              <span>允许使用已配置的在线模型生成大纲和成稿</span>
+            </label>
+            <p class="field-hint" id="outlineLanguageHelp" role="status"></p>
+          </form>
+          <ol class="outline" id="outlineList"></ol>
+          <div class="action-row action-row-sticky" id="outlineActions">
+            <button class="btn btn-primary" id="approveOutlineButton" type="button">批准大纲</button>
+            <button class="btn" id="generateButton" type="button" hidden>生成 PPT 与截图</button>
+            <p class="action-note" id="outlineActionNote"></p>
+          </div>
+        </section>
+
+        <section class="tabpanel" id="panelDeck" role="tabpanel" aria-labelledby="tabDeck" hidden>
+          <header class="panel-head">
+            <div>
+              <h2 class="panel-title">答辩成稿</h2>
+              <p class="panel-note" id="deckNote"></p>
+            </div>
+            <span class="gate" id="exportGate" data-state="pending">待审批</span>
+          </header>
+
+          <div class="delivery" id="deliveryRow">
+            <button class="btn btn-primary" id="retryRenderButton" type="button" hidden>重试渲染</button>
+            <button class="btn btn-primary" id="approveExportButton" type="button" hidden>批准最终导出</button>
+            <a class="btn btn-primary" id="downloadButton" href="#" hidden>下载可编辑 PPTX</a>
+            <button class="btn" id="presenterButton" type="button" hidden>演讲模式</button>
+            <a class="btn" id="handoutLink" href="#" target="_blank" rel="noopener" hidden>讲稿手册</a>
+            <button class="btn" id="visionQaButton" type="button" hidden>视觉检查</button>
+            <button class="btn" id="compareButton" type="button" hidden>版本对比</button>
+            <a class="btn" id="previewLink" href="#" target="_blank" rel="noopener" hidden>查看总览图</a>
+            <p class="action-note" id="deliveryNote"></p>
+          </div>
+
+          <section class="pacing" id="pacingPanel" hidden>
+            <header class="pacing-head">
+              <h3 class="eyebrow">节奏预估</h3>
+              <span class="pacing-summary" id="pacingSummary"></span>
+            </header>
+            <ol class="pacing-list" id="pacingList"></ol>
+          </section>
+
+          <section class="rehearsal-summary" id="rehearsalSummaryPanel" hidden>
+            <header class="pacing-head">
+              <h3 class="eyebrow">模拟答辩覆盖</h3>
+              <span class="pacing-summary" id="rehearsalSummaryCount"></span>
+            </header>
+            <div class="rehearsal-meter" id="rehearsalMeter" hidden><span></span></div>
+            <ul class="rehearsal-summary-list" id="rehearsalSummaryList"></ul>
+          </section>
+
+          <div class="gallery-head">
+            <h3 class="eyebrow">逐页截图</h3>
+            <span class="gallery-count" id="galleryCount">0 页</span>
+          </div>
+          <div class="gallery" id="screenshotGallery"></div>
+
+          <details class="contact-sheet" id="contactSheet" hidden>
+            <summary>
+              <span class="contact-sheet-title">总览图</span>
+              <span class="count">展开查看全部页面的拼版 · 点击图片可打开原图</span>
+            </summary>
+            <a class="contact-sheet-link" id="contactSheetLink" href="#" target="_blank" rel="noopener">
+              <img id="contactSheetImage" alt="全部页面的总览图" loading="lazy">
+            </a>
+          </details>
+        </section>
+
+        <section class="tabpanel" id="slideReview" role="tabpanel" aria-labelledby="tabSlide" hidden>
+          <header class="panel-head">
+            <div>
+              <h2 class="panel-title">单页审阅</h2>
+              <p class="panel-note">修改文字后，系统会重新核对数值证据、预答辩问题和页面版式。</p>
+            </div>
+            <div class="picker">
+              <button class="btn btn-icon" id="slidePrevButton" type="button" aria-label="上一页">‹</button>
+              <label class="picker-label" for="slidePicker">选择幻灯片</label>
+              <select id="slidePicker"></select>
+              <button class="btn btn-icon" id="slideNextButton" type="button" aria-label="下一页">›</button>
+            </div>
+          </header>
+          <p class="review-status" id="slideReviewStatus" role="status"></p>
+          <div class="review-body" id="slideReviewContent"></div>
+        </section>
+      </div>
+    </section>
+
+    <aside class="inspector" id="inspector" aria-labelledby="inspectorHeading">
+      <h2 class="eyebrow inspector-title" id="inspectorHeading">检查器</h2>
+
+      <section class="ins-block" id="jobCard" hidden aria-live="polite">
+        <header class="ins-head">
+          <h3 id="jobTitle">准备中</h3>
+          <span class="job-state" id="jobStatus"></span>
+        </header>
+        <div class="progress" role="progressbar" id="jobProgress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="jobBar"></span></div>
+        <ol class="job-steps" id="jobSteps"></ol>
+        <p class="job-message" id="jobMessage"></p>
+        <p class="field-error" id="jobError" hidden></p>
+        <details id="jobMetrics" hidden><summary>运行统计</summary><ul id="jobMetricsList"></ul></details>
+      </section>
+
+      <section class="ins-block" id="overviewPanel" hidden>
+        <header class="ins-head"><h3>概览</h3></header>
+        <dl class="metrics" id="inspectorMetrics"></dl>
+        <ul class="gates" id="gateSummary"></ul>
+      </section>
+
+      <section class="ins-block" id="qaPanel" hidden>
+        <header class="ins-head">
+          <h3>质检</h3>
+          <span class="count" id="qaCount"></span>
+        </header>
+        <div id="qaBox"></div>
+      </section>
+
+      <section class="ins-block" id="evidencePanel" hidden>
+        <header class="ins-head">
+          <h3>本页论文证据</h3>
+          <span class="count" id="evidenceCount"></span>
+        </header>
+        <div id="evidenceBox"></div>
+      </section>
+
+      <section class="ins-block" id="questionPanel" hidden>
+        <header class="ins-head">
+          <h3>本页预答辩问题</h3>
+          <span class="count" id="questionCount"></span>
+        </header>
+        <div id="questionBox"></div>
+      </section>
+
+      <section class="ins-block" id="historyPanel" hidden>
+        <header class="ins-head"><h3>修改前对照</h3></header>
+        <div id="historyBox"></div>
+      </section>
+
+      <p class="ins-empty" id="inspectorEmpty">项目状态、质检结果和单页证据会显示在这里。</p>
+    </aside>
+  </main>
+
+  <dialog class="rehearsal" id="rehearsalDialog" aria-labelledby="rehearsalHeading">
+    <header class="rehearsal-head">
+      <div>
+        <h2 class="panel-title" id="rehearsalHeading">模拟答辩</h2>
+        <p class="panel-note" id="rehearsalSlide"></p>
+      </div>
+      <form method="dialog"><button class="btn" type="submit" data-i18n="close">关闭</button></form>
+    </header>
+    <p class="review-status" id="rehearsalStatus" role="status"></p>
+    <div id="rehearsalContent"></div>
+  </dialog>
+
+  <dialog class="lightbox" id="lightbox" aria-label="页面截图预览">
+    <div class="lightbox-bar">
+      <p class="lightbox-caption" id="lightboxCaption"></p>
+      <button class="btn btn-quiet lightbox-close" id="lightboxClose" type="button">关闭</button>
+    </div>
+    <div class="lightbox-stage">
+      <button class="btn btn-icon lightbox-nav" id="lightboxPrev" type="button" aria-label="上一页">‹</button>
+      <figure>
+        <img id="lightboxImage" alt="">
+      </figure>
+      <button class="btn btn-icon lightbox-nav" id="lightboxNext" type="button" aria-label="下一页">›</button>
+    </div>
+  </dialog>
+
+  <dialog class="presenter" id="presenterDialog" aria-labelledby="presenterTitle">
+    <header class="presenter-bar">
+      <div class="presenter-head">
+        <span class="presenter-count" id="presenterCount">0 / 0</span>
+        <h2 class="presenter-title" id="presenterTitle"></h2>
+      </div>
+      <div class="presenter-clock">
+        <span class="presenter-elapsed" id="presenterElapsed" role="timer">00:00</span>
+        <button class="btn btn-quiet" id="presenterToggle" type="button">开始计时</button>
+        <button class="btn btn-quiet" id="presenterReset" type="button">重计</button>
+        <button class="btn btn-quiet" id="presenterClose" type="button">退出</button>
+      </div>
+    </header>
+
+    <div class="presenter-body">
+      <figure class="presenter-stage">
+        <img id="presenterImage" alt="">
+        <p class="presenter-missing" id="presenterMissing">这一页没有截图。</p>
+      </figure>
+      <aside class="presenter-side">
+        <h3 class="presenter-side-title">演讲备注</h3>
+        <p class="presenter-notes" id="presenterNotes"></p>
+        <p class="presenter-suggest" id="presenterSuggest"></p>
+        <p class="presenter-next" id="presenterNextHint"></p>
+      </aside>
+    </div>
+
+    <footer class="presenter-foot">
+      <button class="btn btn-icon" id="presenterPrev" type="button" aria-label="上一页">‹</button>
+      <p class="presenter-hint" id="presenterHint">← → 翻页 · 空格下一页 · T 开始/暂停计时 · Esc 退出</p>
+      <button class="btn btn-icon" id="presenterNextButton" type="button" aria-label="下一页">›</button>
+    </footer>
+  </dialog>
+
+  <div class="login" id="loginOverlay" hidden>
+    <form class="login-card" id="loginForm" novalidate>
+      <h2 class="panel-title">登录 PaperStage</h2>
+      <p class="fineprint">这个服务启用了多用户模式，请用管理员给你的账号登录。</p>
+      <label class="field">
+        <span class="field-label">用户名</span>
+        <input id="loginUser" name="username" type="text" autocomplete="username" maxlength="64" required>
+      </label>
+      <label class="field">
+        <span class="field-label">口令</span>
+        <input id="loginPass" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+      </label>
+      <p class="field-error" id="loginError" role="alert" hidden></p>
+      <button class="btn btn-primary" id="loginButton" type="submit">登录</button>
+    </form>
+  </div>
+
+  <dialog class="compare" id="compareDialog" aria-labelledby="compareTitle">
+    <header class="compare-bar">
+      <h2 class="panel-title" id="compareTitle">版本对比</h2>
+      <div class="compare-controls">
+        <label class="field field-compact">
+          <span class="field-label">对比版本</span>
+          <select id="compareRunSelect"></select>
+        </label>
+        <button class="btn btn-icon" id="comparePrev" type="button" aria-label="上一页">‹</button>
+        <span class="compare-count" id="compareCount">1 / 1</span>
+        <button class="btn btn-icon" id="compareNext" type="button" aria-label="下一页">›</button>
+        <button class="btn btn-quiet" id="compareClose" type="button" data-i18n="close">关闭</button>
+      </div>
+    </header>
+    <div class="compare-body">
+      <figure class="compare-figure">
+        <img id="compareOldImage" alt="">
+        <figcaption id="compareOldMeta"></figcaption>
+      </figure>
+      <figure class="compare-figure">
+        <img id="compareCurrentImage" alt="">
+        <figcaption id="compareCurrentMeta"></figcaption>
+      </figure>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

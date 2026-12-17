@@ -1,4 +1,4 @@
-from defense_deck.domain.models import (
+from paperstage.domain.models import (
     EvidenceIndex,
     EvidenceItem,
     EvidenceKind,

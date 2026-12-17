@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from defense_deck.fixtures.demo import build_demo_project
-from defense_deck.agents.examiner import (
+from paperstage.fixtures.demo import build_demo_project
+from paperstage.features.slide_review.examiner import (
     HeuristicExaminer,
     OpenAICompatibleExaminer,
     build_examiner,

@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 
-from defense_deck.rendering.charts import NativeChartPlanner
+from paperstage.rendering.charts import NativeChartPlanner
 
 CASES = [
     {
@@ -35,7 +35,7 @@ CASES = [
         ],
         "chart": True,
         "type": "column",
-        "series": ["Accuracy", "F1"],
+        "series": ["Accuracy"],
         "categories": 3,
     },
     {
@@ -49,7 +49,8 @@ CASES = [
         ],
         "chart": True,
         "type": "column",
-        "series": ["Success", "Cost"],
+        "series": ["Success"],
+        "values": [[72.5, 81.0, 84.2]],
         "categories": 3,
     },
     {
@@ -97,12 +98,13 @@ CASES = [
             ["A", "71.2"],
             ["B", ""],
             ["C", "74.8"],
-            ["D", ""],
+            ["D", "0"],
             ["E", "76.1"],
         ],
         "chart": True,
         "type": "column",
         "series": ["Score"],
+        "values": [[71.2, None, 74.8, 0.0, 76.1]],
         "categories": 5,
     },
 ]
@@ -119,6 +121,8 @@ def run() -> dict:
             checks["type"] = chart.chart_type == case["type"]
             checks["series"] = [series.name for series in chart.series] == case["series"]
             checks["categories"] = len(chart.categories) == case["categories"]
+            if "values" in case:
+                checks["values"] = [series.values for series in chart.series] == case["values"]
         results.append(
             {
                 "id": case["id"],
@@ -144,8 +148,8 @@ def write_markdown(report: dict, path: Path) -> None:
         f"- 用例：{report['total']}",
         f"- 全字段通过：{report['passed']}（{report['pass_rate'] * 100:.0f}%）",
         "",
-        "| 用例 | 期望图表 | 决策 | 类型 | 系列 | 类别数 | 通过 |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| 用例 | 期望图表 | 决策 | 类型 | 系列 | 类别数 | 数值 | 通过 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for item in report["results"]:
         checks = item["checks"]
@@ -155,6 +159,7 @@ def write_markdown(report: dict, path: Path) -> None:
             f"| {'✓' if checks.get('type', True) else '×'} "
             f"| {'✓' if checks.get('series', True) else '×'} "
             f"| {'✓' if checks.get('categories', True) else '×'} "
+            f"| {('✓' if checks['values'] else '×') if 'values' in checks else '—'} "
             f"| {'✓' if item['passed'] else '×'} |"
         )
     lines.extend(

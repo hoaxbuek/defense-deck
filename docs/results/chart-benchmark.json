@@ -22,7 +22,7 @@
             "name": "BLEU EN-DE",
             "values": [
               23.75,
-              0.0,
+              null,
               24.6,
               25.16,
               26.03,
@@ -32,7 +32,7 @@
           {
             "name": "BLEU EN-FR",
             "values": [
-              0.0,
+              null,
               39.2,
               39.92,
               40.46,
@@ -55,7 +55,7 @@
       "expected_chart": true,
       "chart": {
         "chart_type": "column",
-        "title": "实验结果与性能对比",
+        "title": "Accuracy 对比",
         "categories": [
           "Baseline",
           "Ours",
@@ -68,14 +68,6 @@
               81.2,
               86.8,
               87.4
-            ]
-          },
-          {
-            "name": "F1",
-            "values": [
-              79.4,
-              84.1,
-              85.0
             ]
           }
         ]
@@ -93,7 +85,7 @@
       "expected_chart": true,
       "chart": {
         "chart_type": "column",
-        "title": "评估结果",
+        "title": "Success 对比",
         "categories": [
           "A",
           "B",
@@ -107,14 +99,6 @@
               81.0,
               84.2
             ]
-          },
-          {
-            "name": "Cost",
-            "values": [
-              10.0,
-              12.0,
-              15.0
-            ]
           }
         ]
       },
@@ -122,7 +106,8 @@
         "decision": true,
         "type": true,
         "series": true,
-        "categories": true
+        "categories": true,
+        "values": true
       },
       "passed": true
     },
@@ -131,7 +116,7 @@
       "expected_chart": true,
       "chart": {
         "chart_type": "bar",
-        "title": "主实验性能对比",
+        "title": "Score 对比",
         "categories": [
           "M1",
           "M2",
@@ -200,7 +185,7 @@
       "expected_chart": true,
       "chart": {
         "chart_type": "column",
-        "title": "结果对比",
+        "title": "Score 对比",
         "categories": [
           "A",
           "B",
@@ -213,7 +198,7 @@
             "name": "Score",
             "values": [
               71.2,
-              0.0,
+              null,
               74.8,
               0.0,
               76.1
@@ -225,7 +210,8 @@
         "decision": true,
         "type": true,
         "series": true,
-        "categories": true
+        "categories": true,
+        "values": true
       },
       "passed": true
     }

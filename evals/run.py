@@ -4,13 +4,13 @@ import sys
 import time
 from pathlib import Path
 
-from defense_deck.agents.director import HeuristicDirector
-from defense_deck.agents.examiner import HeuristicExaminer
-from defense_deck.rendering.layouts import academic_layouts
-from defense_deck.domain.models import DeckSpec, DesignTokens
-from defense_deck.rendering.qa import RenderQA
-from defense_deck.rendering.renderer import FixedTemplateRenderer
-from defense_deck.agents.slide_writer import HeuristicSlideWriter
+from paperstage.features.outline.director import HeuristicDirector
+from paperstage.features.slide_review.examiner import HeuristicExaminer
+from paperstage.rendering.layouts import academic_layouts
+from paperstage.domain.models import DeckSpec, DesignTokens
+from paperstage.rendering.qa import RenderQA
+from paperstage.rendering.renderer import FixedTemplateRenderer
+from paperstage.features.writing.slide_writer import HeuristicSlideWriter
 
 from .cases import build_cases
 
@@ -88,7 +88,7 @@ def evaluate_case(case: dict, output_root: Path) -> dict:
         failures.append(f"QA 有 {len(qa.blocking)} 个阻塞问题")
     if receipt.overflow_slides:
         failures.append(f"有 {len(receipt.overflow_slides)} 页文字溢出")
-    if len(receipt.slides) != len(deck.slides):
+    if receipt.logical_slide_ids != [slide.slide_id for slide in deck.slides]:
         failures.append("渲染回执页数不一致")
 
     citation_slides = sum(1 for slide in deck.slides if slide.evidence_ids)

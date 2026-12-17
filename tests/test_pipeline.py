@@ -2,10 +2,10 @@ from pathlib import Path
 
 import pytest
 
-from defense_deck.workflow.approvals import OUTLINE_GATE, approve_gate
-from defense_deck.fixtures.demo import build_demo_project
-from defense_deck.domain.models import ApprovalStatus, RenderReceipt, SlideReceipt
-from defense_deck.workflow.pipeline import DefenseDeckPipeline
+from paperstage.workflow.approvals import OUTLINE_GATE, approve_gate
+from paperstage.fixtures.demo import build_demo_project
+from paperstage.domain.models import ApprovalStatus, RenderReceipt, SlideReceipt
+from paperstage.workflow.pipeline import PaperStagePipeline
 
 
 class StubExtractor:
@@ -36,7 +36,7 @@ class StubRenderer:
     def render(self, deck, output_dir: Path) -> RenderReceipt:
         return RenderReceipt(
             renderer="stub",
-            pptx_path=str(output_dir / "defense-deck.pptx"),
+            pptx_path=str(output_dir / "paperstage.pptx"),
             slide_count=len(deck.slides),
             slides=[
                 SlideReceipt(slide_id=slide.slide_id)
@@ -63,7 +63,7 @@ class StubExaminer:
 
 def test_pipeline_plan_then_compose() -> None:
     demo = build_demo_project()
-    pipeline = DefenseDeckPipeline(
+    pipeline = PaperStagePipeline(
         evidence_extractor=StubExtractor(demo),
         director=StubDirector(demo),
         slide_writer=StubWriter(demo),
@@ -97,4 +97,4 @@ def test_pipeline_plan_then_compose() -> None:
     assert completed.examiner is not None
 
     output = pipeline.render(completed, Path("out"))
-    assert output.pptx_path.endswith("defense-deck.pptx")
+    assert output.pptx_path.endswith("paperstage.pptx")

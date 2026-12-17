@@ -1,21 +1,25 @@
-# 论文答辩 PPT 多 Agent 骨架
+# PaperStage · 论文答辩工作台
 
-输入论文，生成答辩 PPT、演讲备注、来源映射和预答辩问题。当前已支持论文解析、答辩大纲、逐页内容和固定模板 PPTX 渲染。
+输入论文，生成带演讲备注、可追溯证据和预答辩问题的可编辑 PPTX。
 
-## 数据流
+## 项目结构
+
+**PaperStage 的主线是把论文做成可核对、可修改、可交付的答辩稿。** 从网页入口 `app/web.py` 可以追到上传、大纲审批、成稿生成和单页复核。命令行入口 `app/cli.py` 则按参数运行各阶段。核心代码在 `src/paperstage/`。
 
 ```text
 论文 PDF/DOCX
-  → EvidenceExtractor：抽取证据索引
-  → Director：生成 10～12 页答辩大纲
-  → 人工确认大纲
-  → SlideWriter：逐页生成 SlideSpec
-  → DeckRenderer：按模板渲染可编辑 PPTX
-  → DeckReviewer：检查引用、版式、时长和一致性
-  → Examiner：模拟评委提问
+  → features/outline/ 提取 EvidenceIndex 并生成 Outline（可切换 PPT 语言）
+  → 用户批准大纲，workflow/approvals.py 提供审批规则
+  → features/writing/ 按页调度文本、视觉和表格角色
+  → 组装 DeckSpec，domain/models.py 校验证据 ID
+  → features/slide_review/ 生成预答辩问题
+  → rendering/ 生成 PPTX、截图和版式检查（固定模板或 TemplateFillerRenderer）
+  → 用户复核、修改或重新生成单页，保留版本历史
+  → 讲稿手册、节奏预估、模拟答辩和版本对比
+  → 当前版本通过 QA 且获批后开放下载
 ```
 
-核心原则：模型输出结构化数据，渲染器负责排版。不要让模型直接改 PPTX。
+网页工作台 `app/web.py` 用 SQLite 任务队列（`workflow/jobs.py`）串行管理每个项目的阶段任务，SSE 推送状态，前端支持中英文切换（`app/web/locales/`），并可选开启多用户登录（`app/auth.py`）。模型生成结构化页面内容，Python 渲染器负责在 PPTX 中创建文字、表格和图表。修改逐页生成看 `features/writing/`，改页上怎么排看 `rendering/`，改审批、任务队列和持久化看 `workflow/`。完整目录和产物位置见[目录索引](#目录索引)和[架构说明](docs/architecture.md)。
 
 ## 核心数据结构
 
@@ -27,7 +31,7 @@
 - `DeckSpec`：论文、大纲、单页、设计 token 和布局的完整组合
 - `DesignTokens`：主题色、字体、字号、间距、画布尺寸
 - `LayoutSpec` / `SlotSpec`：页面骨架和标题、正文、图表等槽位
-- `ApprovalGate`：大纲、设计方向、最终导出的人工确认门禁
+- `ApprovalGate`：确认大纲和批准最终导出的人工门禁
 - `RenderReceipt` / `SlideReceipt` / `TextFrameReceipt`：实际渲染结果、字体、边界、溢出和截图
 - `QAIssue` / `QAReport`：引用、版式、一致性、时长和内容问题
 - `DefenseQuestion` / `ExaminerReport`：预答辩问题和薄弱点
@@ -38,24 +42,39 @@
 不用命令行，直接启动本地页面：
 
 ```powershell
-.\.venv\Scripts\defense-deck-web.exe
+.\.venv\Scripts\paperstage-web.exe
 ```
 
 浏览器打开 `http://127.0.0.1:8765`。页面支持：
 
 - 上传 PDF/DOCX，设置受众、时长、Writer 模式和并行数
+- 从可提取的正文识别中英文。上传英文论文会生成英文大纲、PPT 正文、演讲备注、图表标题和预答辩问题，工作台显示本项目的 PPT 语言。原论文中的图表和证据摘录保留原样。
+- 审批前可在「大纲 → PPT 语言」手动选择中文或英文并重新生成大纲。系统复用现有论文证据，成功后再更新所选语言和大纲。离线模式使用所选语言已有的证据，需要翻译时可以明确允许使用已配置的模型。
 - 异步生成大纲，按阶段显示进度
 - 人工批准大纲后才生成成稿
 - 缺少插图时可选生成概念插图
 - 可选“QA/预答辩自动修订”，问题页重写后重新渲染验收
 - 查看 QA 结果、逐页截图和总览图
-- 下载可编辑 PPTX，最后批准导出
+- 「演讲模式」把成稿变成提词器：全屏大图配本页演讲备注，带计时器、翻页键和按大纲时长算出的「本页建议／累计建议」；讲超了计时会变色提醒。快捷键 ← → 翻页、空格下一页、T 开始或暂停计时、Esc 退出。
+- 「节奏预估」按演讲备注长度估算口播时长（中文 4 字/秒、英文 2.5 词/秒，句末标点算 0.4 秒停顿），逐页对照大纲计划时长，标出「合适／偏紧／讲不完／内容偏少」，并在标题栏给出预计总时长。只做提示，不阻塞导出。
+- 「讲稿手册」把成稿导成逐页讲稿：每页的建议时长与预计口播、关键结论、要点、完整演讲备注、证据出处（页码＋章节＋原文摘录）和可能被问到的问题。线上直接看可打印版，浏览器「打印」即可存成 PDF；同一页面也能下载 Markdown 版本。标题、字段和下载文件名跟随 PPT 语言（中文 `答辩讲稿` / 英文 `speaker-handout`）。
+- 在「单页复核」查看页码、原文或原表及相关预答辩问题。可编辑该页的标题、结论、要点和备注，查看修改前的文字与截图对照。保存后核对新增数值是否出现在本页证据里，重新生成预答辩问题和渲染检查。不满意时可一键恢复到修改前的版本，当前版本会保留，可再次切换。
+- 不想手动改时点「重新生成这一页」：选重点（通篇重写／压缩篇幅／补齐证据／突出结论）并可以补一句自己的要求，系统重写后照样重跑证据核对、预答辩问题和渲染。结果算新版本，同样可以一键撤回。离线规则模式只能压缩文字，重写需要配置模型。
+- 在「单页审阅」打开「模拟答辩」，回答首题和两轮追问，点击反馈里的证据编号核对论文摘录、原表和页码。提问、反馈和复练建议跟随 PPT 语言。每页按语言保留最近一次练习，关闭后可接着答。在线项目使用已配置模型，离线项目或模型不可用时显示同语言的本地核对提示。
+- 成稿页的「模拟答辩覆盖」是跨页成绩单：已练 / 总页数、平均轮数、还没练和没答完的页面，直接点「练习这页」跳到该页开练；单页改版后旧练习自动失效，不会被算进覆盖度。
+- 渲染后可预览截图。QA 通过并批准当前版本后，可下载可编辑 PPTX。重新生成的版本需要重新审批。
+- 配置模型后可点「视觉检查」：把逐页截图（缩到 1280 宽）连同一页的标题、结论和要点交给视觉模型，检查文字是否被裁切、字号是否过小、坐标轴和图例能不能读、图和文案是否矛盾。结果只作为 warning 并入质检，**不会阻塞导出**；模型不可用或某页失败会记一条提示，不影响已有结论。命令行用 `--vision-qa`（需配合 `--render`）。
+- 成稿页的「版本对比」把任意两次渲染并排看：左侧选历史版本，右侧是当前版本，支持翻页和 ← → 键。每次渲染都写在独立的 `renders/<run_id>/`，所以改一版就能对比。接口是 `GET /api/projects/<id>/renders` 和 `GET /api/projects/<id>/renders/<run_id>/screenshots/<index>`（路径只能落在项目目录内）。
 
-页面使用本地项目目录 `var/web-projects/<project_id>/`，论文和产物不离开本机。真实模型通过 `.env` 的 `LLM_*` 配置接入；勾选“离线规则模式”则不调用模型。
+上传的论文和生成产物保存在本地项目目录 `var/web-projects/<project_id>/`。「来源与参数」底部的「最近项目」按修改时间列出全部项目，可以直接打开或删除；有任务在跑时删除会被拒绝，删除会连同论文、成稿和截图一起清掉。启用真实模型后，流程会把选定的论文摘录发给配置的模型服务，启用表格 OCR 时也会发送表格裁图。勾选“离线规则模式”可在本机完成规则生成。
+
+界面语言跟着浏览器走：右上角「中文 / EN」随时切换并记住选择，第一次打开英文论文的项目也会直接进英文工作台。词条在 [`app/web/locales/zh.json`](src/paperstage/app/web/locales/zh.json) 和 [`en.json`](src/paperstage/app/web/locales/en.json)：`ui` 给脚本用，`static` 按「中文原文 → 英文」映射页面静态文案，所以 `index.html` 里不需要挂 key。**边界**：论文内容（标题、要点、证据摘录）和接口/任务返回的错误文本仍按原文显示，只翻译工作台自身的界面文案。
+
+有一个 `pytest tests/test_i18n.py` 会在中英词条不一致、`index.html` 出现未翻译文案、占位符对不上或 `app.js` 使用了词条文件里不存在的键时直接失败。环境变量模板见 [`.env.example`](.env.example)。
 
 ## 架构与运行截图
 
-![Defense Deck 架构](docs/images/architecture.png)
+![PaperStage 架构](docs/images/architecture.png)
 
 完整可渲染架构源文件见 [`docs/architecture.md`](docs/architecture.md)，视觉版见 [`docs/architecture.html`](docs/architecture.html)。
 
@@ -71,14 +90,14 @@
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,screenshots]"
-.\.venv\Scripts\python.exe -m defense_deck
-.\.venv\Scripts\python.exe -m defense_deck --json
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --outline --offline
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.docx --outline --json
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --offline
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --offline
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export --examiner --writer-workers 3 --table-ocr
+.\.venv\Scripts\python.exe -m paperstage
+.\.venv\Scripts\python.exe -m paperstage --json
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --outline --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.docx --outline --json
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline --render .\out --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export --examiner --writer-workers 3 --table-ocr
 .\.venv\Scripts\python.exe -m evals.run
 .\.venv\Scripts\python.exe -m evals.compare --case-ids attention,rag,lora
 .\.venv\Scripts\python.exe -m evals.parallel --case-ids attention,rag
@@ -90,16 +109,16 @@ py -3.11 -m venv .venv
 
 ```powershell
 # 1. 生成大纲并保存项目
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --outline --project .\var\project.json --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --outline --project .\var\project.json --offline
 
 # 2. 批准大纲（不需要重新解析论文）
-.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --approve-outline
+.\.venv\Scripts\python.exe -m paperstage --project .\var\project.json --approve-outline
 
 # 3. 从项目恢复并生成单页
-.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --slides --offline
+.\.venv\Scripts\python.exe -m paperstage --project .\var\project.json --slides --offline
 
 # 4. 渲染、QA、批准导出
-.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --render .\out --qa --approve-export
+.\.venv\Scripts\python.exe -m paperstage --project .\var\project.json --render .\out --qa --approve-export
 ```
 
 ## 论文解析
@@ -144,8 +163,8 @@ LLM_TIMEOUT=120
 不配置时自动使用离线大纲。`--offline` 可以强制离线。
 
 ```powershell
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --outline
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --outline --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --outline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --outline --offline
 ```
 
 ## 审批门禁
@@ -159,13 +178,13 @@ LLM_TIMEOUT=120
 
 ```powershell
 # 未审批会被拦截
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides
 
 # 批准大纲
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline
 
 # QA 通过后批准导出
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export
 ```
 
 `--approver` 可以指定审批人。审批状态通过 `--project` 持久化到 JSON，下一次命令会恢复证据、大纲、单页、渲染回执、QA 和门禁状态。
@@ -195,13 +214,13 @@ LLM_TIMEOUT=120
 
 ```powershell
 # 从已有项目查看状态
-.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json
+.\.venv\Scripts\python.exe -m paperstage --project .\var\project.json
 
 # 单独批准大纲
-.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --approve-outline
+.\.venv\Scripts\python.exe -m paperstage --project .\var\project.json --approve-outline
 
 # QA 通过后单独批准导出
-.\.venv\Scripts\python.exe -m defense_deck --project .\var\project.json --approve-export
+.\.venv\Scripts\python.exe -m paperstage --project .\var\project.json --approve-export
 ```
 
 ## SlideWriter 逐页内容
@@ -216,8 +235,8 @@ SlideWriter 把 `Outline` 转成逐页 `SlideSpec`：
 - 模型输出不合法时自动重试一次
 
 ```powershell
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --offline
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline
 ```
 
 示例输出：
@@ -260,8 +279,14 @@ SlideAssembler：确定性合并为 SlideSpec
 - Table 有 `table_rows` 时不再 OCR
 - 所有角色共用同一个线程池和并发上限
 
+### 逐页写作失败后继续
+
+Web 工作台和使用 `--project` 的 specialist 命令行会按「页 ID + 角色」保存已完成的结果。某个角色失败时，其余可以独立执行的角色继续完成。结果页的文字任务会等本页表格结果可用后再执行。
+
+失败后在网页点「继续生成」，或重跑同一条 `--project … --slides --writer-mode specialist` 命令。已完成的角色从项目旁的检查点读取，其余角色继续执行。检查点支持进程重启。大纲、证据或模型配置改变后重新生成，写作成功后清理检查点。
+
 ```powershell
-.\.venv\Scripts\python.exe -m defense_deck `
+.\.venv\Scripts\python.exe -m paperstage `
   --project .\var\project.json `
   --slides `
   --writer-mode specialist `
@@ -280,7 +305,7 @@ SlideAssembler：确定性合并为 SlideSpec
 - 模型输出不合法时自动重试一次
 
 ```powershell
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --examiner --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline --examiner --offline
 ```
 
 预答辩结果会保存到项目 JSON 的 `examiner` 字段，渲染和 QA 不会覆盖它。
@@ -299,8 +324,8 @@ SlideAssembler：确定性合并为 SlideSpec
 - 没有显式布局时自动使用默认学术布局
 
 ```powershell
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --offline
-.\.venv\Scripts\python.exe -m defense_deck --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline --render .\out --offline
+.\.venv\Scripts\python.exe -m paperstage --paper .\paper.pdf --slides --approve-outline --render .\out --qa --approve-export --offline
 ```
 
 输出包含 `out\<论文标题>.pptx`，终端会显示溢出页数。
@@ -313,9 +338,9 @@ SlideAssembler：确定性合并为 SlideSpec
 2. 模型返回 `rows` JSON，服务端校验行列数并补空单元格
 3. `VisualSpec.table_rows` 写入项目状态
 4. Renderer 用 `python-pptx` 创建原生表格，而不是贴图
-5. 多列表格自动缩小字号；列数 ≥10 时使用 7pt
+5. 表格按内容分配列宽，再按列宽和行高拆页。续页重复表头，识别到分组表头时会连同第二行一起重复。横向拆分时重复首列，默认使用 14pt 字号。
 
-没有 `table_rows` 时仍回退为表格图片。原生表格可继续在 PowerPoint 中编辑，但 20 行 × 13 列的密集表格投影可读性有限，后续应拆页或切换横版布局。
+原生表格可继续在 PowerPoint 中编辑。网页截图按实际 PPTX 页码显示，续页映射到同一张待审核的幻灯片，备注保留原表行列号。单元格文字放不下时，质检会列出对应的 PPTX 页码和原表行列号。在「单页审阅」精简单元格并保存即可重新质检，原论文证据和单元格数值会保留。只有表格图片时，沿用原始图像。
 
 ### 原生图表生成
 
@@ -328,13 +353,18 @@ TableResult.rows
   → python-pptx add_chart
 ```
 
+在 specialist 模式下，表格 Agent 先从结果页的原表提取一份带证据 ID、行列位置和单位的结构化数据。文字 Agent 选择事实 ID，程序据此生成含数值的结论和要点。原生图表使用同一批数据。比较两种方法需要引用同一列的两条事实。缺少可用数值列时沿用原表格路径。
+
+生成后打开「单页审阅 → 量化结论与原表」，点击结论可打开本页证据，并高亮对应的原表单元格。比较句可在两个单元格之间跳转。旧项目中能唯一匹配到结果表的结论也可定位。DOCX 直接读取表格，PDF 可以使用提取或 OCR 识别的表格数据和原图。
+
 触发条件：
 
 - 页面标题包含“结果/实验/性能/对比/评估”等关键词
 - 表格行数 3-13
 - 至少一个数字列覆盖 60% 以上的行
 - 支持双层表头，合并单元格的空顶层指标名向右补齐
-- 只选同一指标组的最多两个数字列，避免把 BLEU 和参数量等不同量纲画进同一张图
+- 只合并同一指标组且单位一致的数字列，最多两列。单层表头中无法确认可比的指标只取第一组。
+- 缺失值在图表中留空，真实的零值保留为 `0`
 - 超过 8 类时使用横向条形图，否则使用柱状图
 
 复杂公式表、密集消融表和无法解析为数字的表格继续使用原生表格。生图只允许 `diagram` 概念示意图，`chart` 和 `table` 不再交给图片模型。
@@ -367,7 +397,7 @@ IMAGE_API_KEY=你的密钥
 
 ```powershell
 # 离线规则修订：适合演示闭环和测试
-.\.venv\Scripts\python.exe -m defense_deck `
+.\.venv\Scripts\python.exe -m paperstage `
   --project .\var\project.json `
   --render .\out --qa --revision-rounds 1 --offline
 ```
@@ -381,7 +411,7 @@ IMAGE_API_KEY=你的密钥
 
 启用 `--qa` 后：
 
-1. PowerPoint COM 独立实例把每页导出为 `out\screenshots\slide-XX.png`（需要 Windows、PowerPoint 和 `screenshots` 依赖）
+1. Windows PowerShell 子进程通过 PowerPoint COM 从临时 PPTX 副本导出每页截图为 `out\screenshots\slide-XX.png`，完成后关闭副本。截图需要在 Windows 上安装 PowerPoint。
 2. `RenderQA` 结合截图和 `RenderReceipt` 检查：
    - 文字溢出
    - 文本框重叠
@@ -395,6 +425,8 @@ IMAGE_API_KEY=你的密钥
 当前截图检查是确定性图像检查，不调用视觉模型；图表和图片仍使用固定占位框。
 
 ## 评测集
+
+`python -m pytest tests/test_web_api.py -k upload_to_approved -q` 验收从上传样例论文、大纲审批、原生图表到批准导出的网页流程。在已安装 PowerPoint 的 Windows 环境，把 `PAPERSTAGE_ACCEPTANCE_POWERPOINT` 设置为 `1`，还可检查真实截图、质检和总览图。
 
 `evals/` 包含 10 个合成论文场景，覆盖多 Agent、RAG、代码生成、时间序列、推荐、安全、数据库、机器人、边缘推理和 HCI。
 
@@ -502,37 +534,55 @@ PDF、抽取缓存和 PPTX 都在 `var/real-eval/`，不会提交到仓库。
 
 `evals/chart_benchmark.py` 用 8 个带预期字段的表格样例检查双层表头、稀疏值、密集表、非结果页和图表类型。当前 8/8 通过；详见 [`docs/results/chart-benchmark.md`](docs/results/chart-benchmark.md)。
 
-## 目录
+## 目录索引
 
 ```text
-src/defense_deck/
+src/paperstage/
   __init__.py              对外公共 API
-  __main__.py              python -m defense_deck 入口
+  __main__.py              python -m paperstage 入口
+  language.py              中英文输出判断、页脚与写作/预答辩文案
   app/
     cli.py                 命令行与阶段编排
-    web.py                 FastAPI 工作台和异步任务
-    web/                   上传、大纲审批、截图和 PPTX 页面
+    web.py                 FastAPI 工作台、SSE 状态流和异步任务接线
+    auth.py                可选多用户认证、口令摘要、会话签名和项目归属
+    web/                   前端页面：index.html、app.js、样式和 locales 词条
   domain/
-    models.py              证据、大纲、单页、回执、QA 和预答辩模型
-  agents/
-    director.py            Director
-    slide_writer.py        统一 Writer 与专业 Writer 工厂
-    slide_agents.py        Text/Visual/Table Agent、Assembler、条件并行
-    table_reader.py        表格图片视觉转录
-    image_generator.py     可选图片生成接口
-    examiner.py            Examiner
-    revision.py            QA/Examiner 驱动的页面修订循环
-  extraction/
-    paper.py               PDF/DOCX 解析、证据和图表资产抽取
+    models.py              证据、大纲、单页、回执、QA、预答辩和项目模型
+    results.py             结构化结果事实的展示格式化
+  features/
+    outline/               论文解析、证据抽取、语言切换与大纲生成
+      paper.py
+      director.py
+      language_selection.py
+    writing/               逐页 Writer、文本／视觉／表格角色、组装和并行
+      slide_writer.py
+      slide_agents.py
+      table_reader.py
+      image_generator.py
+      checkpoint.py        逐页写作断点续跑
+    slide_review/          预答辩、修订、单页检查、节奏、模拟答辩和视觉检查
+      examiner.py
+      revision.py
+      checks.py
+      pacing.py
+      rehearsal.py
+      result_evidence.py
+      vision_qa.py
   rendering/
     layouts.py             学术布局与槽位
     charts.py              表格行 → 原生图表规格
     renderer.py            PPTX、图表和原生表格渲染
+    template.py            模板填充渲染器（占位符 / token）
+    tables.py              原生表格分页与列宽
+    text.py                文本测量与换行
     screenshots.py         PowerPoint COM 截图导出
     qa.py                  渲染回执与截图 QA
+    handout.py             讲稿手册 Markdown / 可打印 HTML
   workflow/
     approvals.py           大纲/导出审批门禁
-    pipeline.py            可注入 Agent 的流程骨架
+    jobs.py                SQLite 任务队列与工作池
+    metrics.py             任务阶段、Agent 与模型用量统计
+    pipeline.py            面向程序调用的可注入流程组件
     ports.py               阶段接口协议
     store.py               原子 JSON、文件锁、state_version 迁移
   llm/
@@ -550,50 +600,145 @@ evals/
   compare.py               单 Agent vs 多角色 Writer
   parallel.py              串行 vs 并行 Writer
   chart_benchmark.py       表格→图表抽取基准
+  load_test.py             网页任务队列与渲染压测
+  seed_demo_project.py     生成演示项目
 docs/
-  architecture.html        架构图源文件
+  architecture.md          当前调用链、源码职责、运行产物和边界
+  architecture.html        可视化架构图
   images/                  架构图和评分图
   screenshots/             Web / 修订 / 原生图表截图
   results/                 可提交的评测报告和评分表
 tests/
-  test_models.py
-  test_pipeline.py
-  test_extractors.py
-  test_directors.py
-  test_examiners.py
-  test_design_models.py
-  test_writers.py
-  test_slide_agents.py
-  test_renderer.py
-  test_render_qa.py
-  test_store.py
-  test_eval_suite.py
-  test_human_scores.py
-  test_table_reader.py
-  test_image_generator.py
-  test_charts.py
-  test_revision.py
-  test_usage.py
-  test_web_api.py
+  test_auth.py             多用户登录、会话和项目归属隔离
+  test_charts.py           原生图表规划与结果证据
+  test_cli_render.py       命令行渲染与模板接线
+  test_design_models.py    设计 token 与布局模型校验
+  test_directors.py        大纲 Director
+  test_eval_suite.py       合成评测套件
+  test_examiners.py        预答辩 Examiner
+  test_extractors.py       PDF/DOCX 证据抽取
+  test_features_extra.py   语言切换、结果事实等补充特性
+  test_handout.py          讲稿手册 Markdown / HTML / 文件名
+  test_human_scores.py     人工评分汇总
+  test_i18n.py             中英词条、静态文案和脚本词条检查
+  test_image_generator.py  概念插图生成
+  test_models.py           领域模型校验
+  test_pacing.py           讲稿节奏估算
+  test_pipeline.py         可注入流程组件
+  test_presenter.py        演讲模式提词器
+  test_project_list.py     最近项目列表与删除/任务启动串行
+  test_regenerate.py       单页重新生成与历史版本
+  test_rehearsal_summary.py 跨页模拟答辩成绩单
+  test_render_qa.py        渲染回调与截图 QA
+  test_render_versions.py  渲染版本列表与历史截图
+  test_renderer.py         固定模板渲染器
+  test_result_evidence.py  结果事实与原表定位
+  test_revision.py         自动修订闭环
+  test_slide_agents.py     专业 Writer 分工
+  test_slide_restore.py    单页恢复历史版本
+  test_sse.py              SSE 状态流
+  test_store.py            项目状态持久化与迁移
+  test_table_reader.py     表格 OCR 识别
+  test_template_renderer.py 模板填充渲染器与网页模板配置
+  test_usage.py            模型用量统计
+  test_vision_qa.py        视觉 QA 结果合并
+  test_vision_qa_api.py    视觉 QA 接口
+  test_web_api.py          网页上传、审批、编辑、模拟答辩与导出
+  test_writers.py          逐页 Writer
+var/                       本地运行产物、论文缓存和 Web 项目数据
 ```
+
+Web 项目默认在 `var/web-projects/<project_id>/`。源文件和选项在项目根目录，论文裁图在 `assets/`，状态与审批保存在 `project.json`。每次成稿或单页修改把 PPTX、截图和总览图写入独立的 `renders/<run_id>/`，项目状态指向当前版本。
+
+网页任务队列保存在 `var/web-projects/jobs.sqlite3`，记录每个项目最近一次任务的状态。服务启动时会继续处理排队中和意外中断的任务，成稿任务会沿用已保存的阶段结果。已失败的任务可在工作台手动重试。默认同时处理两个项目，可以用 `PAPERSTAGE_WEB_WORKERS` 调整。每个项目同时只执行一个任务，同一个项目目录由一个网页服务进程管理，PowerPoint 截图导出按顺序执行。
+
+页面状态通过 `GET /api/projects/<id>/events` 的 SSE 推送：状态指纹（阶段、闸门、任务字段、页面数、`project.json` 修改时间）变化时才发一次全量状态，空闲时每 15 个心跳周期发一个注释行保活；浏览器不支持 SSE 或连接断开时自动退回 1.3 秒轮询。`?once=N&interval=秒` 可以限制推送次数和间隔，方便脚本和测试消费。
+
+网页任务卡的「运行统计」记录排队、执行、各阶段及各 Agent 角色的耗时，同时显示网关返回的模型用量。`PAPERSTAGE_MODEL_PRICES` 接受 JSON 对象，例如 `{"your-model":[2,8]}`，数组分别是每百万输入与输出 Token 的美元价格。费用估算会标明覆盖的调用数。恢复任务时，排队时长从最初入队计算，执行统计对应当前执行尝试。
+
+在项目目录运行 `python -m evals.load_test --projects 8 --workers 2` 可压测网页成稿队列和原生 PPTX 渲染。脚本使用临时项目与离线 Writer，统计队列耗时、执行 P50、P95 和完成数。
+
+## 命名
+
+项目统一叫 **PaperStage**：Python 包 `paperstage`、命令 `paperstage` / `paperstage-web`、环境变量 `PAPERSTAGE_*`。
+
+| 旧名 | 现名 |
+| --- | --- |
+| 包 `defense_deck` | `paperstage` |
+| 命令 `defense-deck` / `defense-deck-web` | `paperstage` / `paperstage-web` |
+| `DEFENSE_DECK_WEB_WORKERS` | `PAPERSTAGE_WEB_WORKERS` |
+| `DEFENSE_DECK_MODEL_PRICES` | `PAPERSTAGE_MODEL_PRICES` |
+| `DEFENSE_DECK_WEB_HOST` / `_PORT` / `_PROJECTS` | `PAPERSTAGE_WEB_HOST` / `_PORT` / `_PROJECTS` |
+| `DEFENSE_DECK_ACCEPTANCE_POWERPOINT` | `PAPERSTAGE_ACCEPTANCE_POWERPOINT` |
+| `DefenseDeckPipeline` | `PaperStagePipeline` |
+
+旧的 `DEFENSE_DECK_*` 环境变量和 `defense_deck` 导入路径不再生效，需要同步修改 `.env` 和调用脚本。`var/` 下已有的项目数据不受影响。
+
+## 模板填充渲染器
+
+`TemplateFillerRenderer` 不再从零排版，而是把每页内容填进你自己的 PPTX 模板（学校模板、课题组模板都行）：
+
+```powershell
+.\.venv\Scripts\python.exe -m paperstage --project .\var\project.json `
+  --render .\out --template .\templates\school.pptx
+```
+
+- 两种填充方式，优先用占位符：页面上有标题/正文占位符就写进占位符（正文按要点分段，`OBJECT` 和 `BODY` 都认）；否则替换文本框里的 token。
+- 支持的 token：`{{title}}`、`{{key_message}}`、`{{bullets}}`、`{{footer}}`、`{{slide_id}}`、`{{notes}}`。token 被拆到多个 run 里也能替换，尽量保留模板原有字体。
+- 模板页数必须 ≥ 答辩稿页数，多出来的模板页在输出里删除；页数不够会直接报错并提示。
+- 演讲备注写进页面备注区。
+- **边界**：只填文字和备注，不改母版配色、不替换图片；图片/图表占位符（`{{asset}}`）还没实现。回执不带逐框几何，所以版式 QA 只看截图和文件，不做字号溢出判断。
+- 网页端可以设置 `PAPERSTAGE_TEMPLATE=<模板路径>`，之后每次渲染（含单页修改后的重渲染）都用这份模板填充。配置指向的文件不存在时，服务启动和渲染会直接报错，不会静默回退到固定模板。模板页既没有占位符也没有 token 时，渲染器会补一个标题文本框。
+
+## 多用户与服务化
+
+默认仍是单用户本机模式：没有登录、项目全可见。需要多人共用一台服务时打开认证：
+
+```powershell
+# 1) 生成口令摘要（不写明文）
+.\.venv\Scripts\python.exe -m paperstage.app.auth '你的口令'
+
+# 2) 启动带认证的服务
+$env:PAPERSTAGE_AUTH='1'
+$env:PAPERSTAGE_USERS='alice:pbkdf2_sha256$200000$...$...,bob:pbkdf2_sha256$...'
+$env:PAPERSTAGE_SECRET='一段随机字符串'          # 可选；不设会在项目根生成 .session-secret
+$env:PAPERSTAGE_COOKIE_SECURE='1'               # 走 HTTPS 时打开
+.\.venv\Scripts\python.exe -m paperstage.app.web
+```
+
+| 变量 | 作用 |
+| --- | --- |
+| `PAPERSTAGE_AUTH` | `1` 开启登录与项目归属校验；默认关闭 |
+| `PAPERSTAGE_USERS` | `用户名:口令摘要` 逗号分隔；摘要用 `python -m paperstage.app.auth` 生成（也接受 `plain:明文`，仅供本机调试） |
+| `PAPERSTAGE_SECRET` | 会话 cookie 的 HMAC 密钥；缺省时生成并复用 `var/web-projects/.session-secret` |
+| `PAPERSTAGE_COOKIE_SECURE` | `1` 时 cookie 只走 HTTPS |
+| `PAPERSTAGE_WEB_HOST` | 默认 `127.0.0.1`；要给别人访问就设 `0.0.0.0` 并通过反向代理加 TLS |
+
+行为：
+
+- 口令只存 PBKDF2-HMAC-SHA256 摘要（20 万次迭代、随机盐），会话是 HMAC 签名的 HttpOnly cookie，12 小时过期。
+- 新项目创建时把用户名写进 `owner.json`；列表只显示自己的项目，访问别人的项目返回 403，删除也拦。**没有 `owner.json` 的旧项目视为共享项目**，任何已登录用户都能打开，方便老数据继续用。
+- 认证只包一层 HTTP 中间件：除 `/`、`/static/*`、`/api/health`、`/api/login`、`/api/logout`、`/api/session` 外，所有接口都要会话；SSE 推送同样受保护。
+- 仍然是「一个进程管一个项目目录」的模型：多进程/多机部署前需要换成共享存储与分布式锁，这部分还没做。
 
 ## 当前边界
 
-- 已有 PDF/DOCX 解析、大纲、逐页内容、固定模板渲染、截图 QA、审批门禁、持久化、文件锁、Examiner、10 个合成用例和 8 篇真实论文评测
-- 已接入页级并行 SlideWriter、Text/Visual/Table 专业 Agent 和 QA/Examiner 驱动的自动修订
+- 已有 PDF/DOCX 解析、大纲与 PPT 语言切换、逐页内容、固定模板渲染、模板填充渲染（`TemplateFillerRenderer` / `PAPERSTAGE_TEMPLATE`）、截图 QA、审批门禁、持久化、文件锁、Examiner、10 个合成用例和 8 篇真实论文评测
+- 已接入页级并行 SlideWriter、Text/Visual/Table 专业 Agent、写作断点续跑和 QA/Examiner 驱动的自动修订
+- Web 工作台已有 SQLite 任务队列、SSE 状态推送、单页编辑/重新生成/恢复、版本并排对比、演讲模式、节奏预估、讲稿手册、模拟答辩与覆盖度、中英文界面和可选多用户登录（`PAPERSTAGE_AUTH` / `PAPERSTAGE_USERS`）
 - 已有 3 篇单 Agent 基线、2 篇串并行和 8 个表格→图表样例的量化报告；样本仍偏小
-- 项目状态是单用户本地 JSON，没有数据库、多用户权限或分布式锁
-- 截图 QA 是确定性图像检查，不调用视觉模型；还没有字体回退检测
+- 项目状态仍是本地 JSON（没有项目数据库）；任务队列是单进程 SQLite；多用户只有可选登录和项目归属隔离，不支持多进程/多机共享存储或分布式锁
+- 截图 QA 以确定性图像检查为主；可选「视觉检查」把截图交给视觉模型，结果只产出不阻塞的提示；还没有字体回退检测
 - PDF Figure/Table 已作为 PNG 资产入页；`--table-ocr` 可把表格升级为原生可编辑表格
 - VisualAgent 支持可选生图，但需要单独配置 `IMAGE_MODEL`
-- 结果型表格可生成原生柱状/条形图；密集表格拆页、复杂图表和公式仍待优化
+- 结果型表格可生成原生柱状/条形图，密集原生表格可分页。复杂表头和公式表格仍待优化
 - 人工评分表已填内部初评，但 8 篇真实评测使用离线规则 Writer，不能替代外部评委
-- 还没有模板填充、编辑已有 PPTX 和 PPT Master 可选后端
+- 模板填充已支持文字占位符/token、备注和页数裁剪；仍不支持编辑任意已有 PPTX 的母版版式或 PPT Master 可选后端
 
 ## 下一步
 
 1. 用外部评审填一轮真正的人工评分，并扩大到 10 篇以上
-2. 为密集原生表格做拆页、横版和字号策略
-3. 实现视觉模型 QA、字体回退检测和更多图表类型
+2. 扩展复杂表头与公式表格的排版支持
+3. 补充字体回退检测和更多图表类型，完善视觉检查的提示范围
 4. 把表格→图表基准扩展到真实 PDF 表格 OCR 的字形准确率
-5. 实现模板填充、编辑已有 PPTX 或 PPT Master 可选后端
+5. 支持编辑已有 PPTX 的版式/母版，评估 PPT Master 可选后端，并为多进程部署准备共享存储与分布式锁

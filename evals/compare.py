@@ -5,20 +5,20 @@ import sys
 import time
 from pathlib import Path
 
-from defense_deck.agents.director import HeuristicDirector
-from defense_deck.agents.revision import LLMSlideReviser, RevisionLoop
-from defense_deck.agents.slide_agents import (
+from paperstage.features.outline.director import HeuristicDirector
+from paperstage.features.slide_review.revision import LLMSlideReviser, RevisionLoop
+from paperstage.features.writing.slide_agents import (
     SpecialistSlideWriter,
     TableSlideAgent,
     TextSlideAgent,
     VisualSlideAgent,
 )
-from defense_deck.agents.slide_writer import OpenAICompatibleSlideWriter
-from defense_deck.domain.models import DeckSpec, DesignTokens
-from defense_deck.llm.chat import ChatClient
-from defense_deck.rendering.layouts import academic_layouts
-from defense_deck.rendering.qa import RenderQA
-from defense_deck.rendering.renderer import FixedTemplateRenderer
+from paperstage.features.writing.slide_writer import OpenAICompatibleSlideWriter
+from paperstage.domain.models import DeckSpec, DesignTokens
+from paperstage.llm.chat import ChatClient
+from paperstage.rendering.layouts import academic_layouts
+from paperstage.rendering.qa import RenderQA
+from paperstage.rendering.renderer import FixedTemplateRenderer
 
 from .real import prepare_case
 from .real_cases import REAL_CASES

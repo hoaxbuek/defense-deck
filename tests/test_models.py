@@ -1,8 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from defense_deck.fixtures.demo import build_demo_project
-from defense_deck.domain.models import (
+from paperstage.fixtures.demo import build_demo_project
+from paperstage.domain.models import (
     EvidenceIndex,
     EvidenceItem,
     EvidenceKind,

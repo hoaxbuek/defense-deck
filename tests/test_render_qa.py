@@ -2,14 +2,14 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from defense_deck.fixtures.demo import build_demo_project
-from defense_deck.domain.models import (
+from paperstage.fixtures.demo import build_demo_project
+from paperstage.domain.models import (
     QACategory,
     RenderReceipt,
     SlideReceipt,
     TextFrameReceipt,
 )
-from defense_deck.rendering.qa import RenderQA
+from paperstage.rendering.qa import RenderQA
 
 
 def _image(path: Path, mode: str) -> None:

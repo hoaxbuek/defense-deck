@@ -3,10 +3,10 @@ import threading
 
 import pytest
 
-from defense_deck.fixtures.demo import build_demo_project
-from defense_deck.rendering.layouts import academic_layouts
-from defense_deck.domain.models import DesignTokens, EvidenceIndex, PaperMeta
-from defense_deck.agents.slide_writer import (
+from paperstage.fixtures.demo import build_demo_project
+from paperstage.rendering.layouts import academic_layouts
+from paperstage.domain.models import DesignTokens, EvidenceIndex, PaperMeta
+from paperstage.features.writing.slide_writer import (
     HeuristicSlideWriter,
     OpenAICompatibleSlideWriter,
     build_slide_writer,

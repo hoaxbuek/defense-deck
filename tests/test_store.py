@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from defense_deck.workflow.approvals import approve_gate, default_gates
-from defense_deck.fixtures.demo import build_demo_project
-from defense_deck.workflow.store import CURRENT_STATE_VERSION, ProjectStore
+from paperstage.workflow.approvals import approve_gate, default_gates
+from paperstage.fixtures.demo import build_demo_project
+from paperstage.workflow.store import CURRENT_STATE_VERSION, ProjectStore
 
 
 def test_project_store_round_trip_and_version(tmp_path) -> None:
