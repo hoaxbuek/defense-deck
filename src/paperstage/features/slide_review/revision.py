@@ -273,10 +273,21 @@ class RevisionLoop:
         examine: Callable[[DeckSpec], ExaminerReport] | None = None,
         evidence: EvidenceIndex | None = None,
         initial_render: tuple[RenderReceipt, QAReport] | None = None,
+        on_render: Callable[[DeckSpec, RenderReceipt], None] | None = None,
     ) -> RevisionOutcome:
         current = deck.model_copy(deep=True)
+
+        def render(deck_spec: DeckSpec, directory: Path) -> RenderReceipt:
+            receipt = self.renderer.render(deck_spec, directory)
+            if on_render is not None:
+                try:
+                    on_render(deck_spec, receipt)
+                except Exception:  # noqa: BLE001 - snapshots are best-effort hooks
+                    pass
+            return receipt
+
         if initial_render is None:
-            receipt = self.renderer.render(current, Path(output_dir) / "round-00")
+            receipt = render(current, Path(output_dir) / "round-00")
             qa = self.reviewer.review(current, receipt)
         else:
             receipt, qa = initial_render
@@ -319,7 +330,7 @@ class RevisionLoop:
             revised.slides = [by_id[slide.slide_id] for slide in revised.slides]
             revised.validate_outline()
             revised.validate_layouts()
-            receipt = self.renderer.render(
+            receipt = render(
                 revised,
                 Path(output_dir) / f"round-{round_number:02d}",
             )

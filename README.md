@@ -65,6 +65,14 @@
 - 渲染后可预览截图。QA 通过并批准当前版本后，可下载可编辑 PPTX。重新生成的版本需要重新审批。
 - 配置模型后可点「视觉检查」：把逐页截图（缩到 1280 宽）连同一页的标题、结论和要点交给视觉模型，检查文字是否被裁切、字号是否过小、坐标轴和图例能不能读、图和文案是否矛盾。结果只作为 warning 并入质检，**不会阻塞导出**；模型不可用或某页失败会记一条提示，不影响已有结论。命令行用 `--vision-qa`（需配合 `--render`）。
 - 成稿页的「版本对比」把任意两次渲染并排看：左侧选历史版本，右侧是当前版本，支持翻页和 ← → 键。每次渲染都写在独立的 `renders/<run_id>/`，所以改一版就能对比。接口是 `GET /api/projects/<id>/renders` 和 `GET /api/projects/<id>/renders/<run_id>/screenshots/<index>`（路径只能落在项目目录内）。
+- 「审计/版本」标签页汇总项目时间线（创建、大纲生成/批准、成稿、每次渲染、质检、自动修订、单页修改、导出、PDF 导出和评论），并选择两个版本或单页查看语义差异：标题、关键结论、要点、证据编号、布局、演讲备注以及 QA 与审批状态。接口是 `GET /api/projects/<id>/timeline` 和 `GET /api/projects/<id>/diff?from_run=...&to_run=...&slide_id=S01`。以后每次渲染都在渲染目录写入紧凑快照 `deck-snapshot.json`；旧项目没有快照时回退到单页修改历史（`slide_review_history`），再没有就只比较截图与分页信息。
+- 单页审阅页底部可以给当前页写评论：支持回复、标记已解决/重新打开和删除。评论按项目保存在 `comments.json`（文件锁 + 原子写），接口为 `GET/POST /api/projects/<id>/comments`、`POST /api/projects/<id>/comments/<comment_id>/replies`、`POST /api/projects/<id>/comments/<comment_id>/resolve` 和 `DELETE /api/projects/<id>/comments/<comment_id>`。开启认证时评论作者/解决人取当前登录用户并沿用项目归属校验；单用户模式默认作者为 `local`。
+- 成稿页的「导出 PDF」和命令行 `--export-pdf` 通过 PowerPoint COM `ExportAsFixedFormat` 导出当前 PPTX；网页接口是 `POST /api/projects/<id>/export/pdf` 与下载 `GET /api/projects/<id>/export/pdf`。导出服务可注入，非 Windows、未安装 PowerPoint 或 COM 失败会返回明确错误（HTTP 503 / CLI 非零退出）。导出文件保存在项目目录 `exports/` 下，不要求先批准导出。
+
+  ```powershell
+  .\.venv\Scripts\paperstage.exe --project .\var\web-projects\<project_id>\project.json --export-pdf --pdf-out .\deck.pdf
+  ```
+- 渲染质检新增确定性的字体回退检测：把 Deck 主题字体和渲染文本帧用到的字体与本机可用字体（Windows 注册表、常见字体目录或 `PAPERSTAGE_AVAILABLE_FONTS` 覆盖）比对，缺失时给出**不阻塞导出**的 warning；无法枚举本机字体时跳过检查。
 
 上传的论文和生成产物保存在本地项目目录 `var/web-projects/<project_id>/`。「来源与参数」底部的「最近项目」按修改时间列出全部项目，可以直接打开或删除；有任务在跑时删除会被拒绝，删除会连同论文、成稿和截图一起清掉。启用真实模型后，流程会把选定的论文摘录发给配置的模型服务，启用表格 OCR 时也会发送表格裁图。勾选“离线规则模式”可在本机完成规则生成。
 
@@ -536,6 +544,16 @@ PDF、抽取缓存和 PPTX 都在 `var/real-eval/`，不会提交到仓库。
 
 `evals/chart_benchmark.py` 用 8 个带预期字段的表格样例检查双层表头、稀疏值、密集表、非结果页和图表类型。当前 8/8 通过；详见 [`docs/results/chart-benchmark.md`](docs/results/chart-benchmark.md)。
 
+`evals/table_benchmark.py` 是扩展的 28 个合成/人工整理用例的规划基准，覆盖合并/多行表头、稀疏值、百分比、科学计数法、密集表、非结果页、图表类型选择和表格→图表系列选择，并按字段（`decision`、`header_depth`、`chart_type`、`series`、`categories`、`values`）输出通过率：
+
+```powershell
+.\.venv\Scripts\python.exe -m evals.table_benchmark `
+  --report .\var\benchmarks\table-benchmark.json `
+  --markdown .\var\benchmarks\table-benchmark.md
+```
+
+当前 28/28 通过。**这些是规划基准，不是 OCR 准确率**：它们只检验表格数字/结构到图表规格的规划。加上 `--cache-dir .\var\real-eval\cache` 可以额外在 `evals.real` 缓存的真实论文表格上运行同一规划器，统计可规划为图表的比例（观察项，无真值标注）。
+
 ## 目录索引
 
 ```text
@@ -570,6 +588,12 @@ src/paperstage/
       rehearsal.py
       result_evidence.py
       vision_qa.py
+    versioning/            审计时间线、渲染快照与语义版本对比
+      timeline.py
+      snapshots.py
+      diff.py
+    collaboration/         单页评论（comments.json，文件锁 + 原子写）
+      comments.py
   rendering/
     layouts.py             学术布局与槽位
     charts.py              表格行 → 原生图表规格
@@ -578,7 +602,9 @@ src/paperstage/
     tables.py              原生表格分页与列宽
     text.py                文本测量与换行
     screenshots.py         PowerPoint COM 截图导出
-    qa.py                  渲染回执与截图 QA
+    pdf_export.py          PowerPoint COM PDF 导出（ExportAsFixedFormat）
+    fonts.py               本地可用字体枚举与字体回退检测
+    qa.py                  渲染回执、截图与字体 QA
     handout.py             讲稿手册 Markdown / 可打印 HTML
   workflow/
     approvals.py           大纲/导出审批门禁
@@ -601,7 +627,8 @@ evals/
   human.py                 人工评分读取、校验和合并
   compare.py               单 Agent vs 多角色 Writer
   parallel.py              串行 vs 并行 Writer
-  chart_benchmark.py       表格→图表抽取基准
+  chart_benchmark.py       表格→图表抽取基准（8 个样例）
+  table_benchmark.py       表格→图表规划基准（28 个用例，按字段统计通过率，可读真实缓存表格）
   load_test.py             网页任务队列与渲染压测
   seed_demo_project.py     生成演示项目
 docs/
@@ -613,6 +640,11 @@ docs/
 tests/
   test_auth.py             多用户登录、会话和项目归属隔离
   test_charts.py           原生图表规划与结果证据
+  test_comments.py         单页评论持久化、校验与多用户隔离
+  test_fonts.py            字体回退检测与非阻塞 QA 警告
+  test_pdf_export.py       PDF 导出服务、接口、CLI 与错误处理
+  test_table_benchmark.py  表格→图表规划基准与报告输出
+  test_version_audit.py    审计时间线、渲染快照与语义版本对比
   test_cli_render.py       命令行渲染与模板接线
   test_design_models.py    设计 token 与布局模型校验
   test_directors.py        大纲 Director
@@ -650,7 +682,7 @@ tests/
 var/                       本地运行产物、论文缓存和 Web 项目数据
 ```
 
-Web 项目默认在 `var/web-projects/<project_id>/`。源文件和选项在项目根目录，论文裁图在 `assets/`，状态与审批保存在 `project.json`。每次成稿或单页修改把 PPTX、截图和总览图写入独立的 `renders/<run_id>/`，项目状态指向当前版本。
+Web 项目默认在 `var/web-projects/<project_id>/`。源文件和选项在项目根目录，论文裁图在 `assets/`，状态与审批保存在 `project.json`，单页评论保存在 `comments.json`（文件锁 + 原子写），PDF 导出在 `exports/`。每次成稿或单页修改把 PPTX、截图、总览图和紧凑的 `deck-snapshot.json` 写入独立的 `renders/<run_id>/`，项目状态指向当前版本。
 
 网页任务队列保存在 `var/web-projects/jobs.sqlite3`，记录每个项目最近一次任务的状态。服务启动时会继续处理排队中和意外中断的任务，成稿任务会沿用已保存的阶段结果。已失败的任务可在工作台手动重试。默认同时处理两个项目，可以用 `PAPERSTAGE_WEB_WORKERS` 调整。每个项目同时只执行一个任务，同一个项目目录由一个网页服务进程管理，PowerPoint 截图导出按顺序执行。
 
@@ -727,10 +759,12 @@ $env:PAPERSTAGE_COOKIE_SECURE='1'               # 走 HTTPS 时打开
 
 - 已有 PDF/DOCX 解析、大纲与 PPT 语言切换、逐页内容、固定模板渲染、模板填充渲染（`TemplateFillerRenderer` / `PAPERSTAGE_TEMPLATE`）、截图 QA、审批门禁、持久化、文件锁、Examiner、10 个合成用例和 8 篇真实论文评测
 - 已接入页级并行 SlideWriter、Text/Visual/Table 专业 Agent、写作断点续跑和 QA/Examiner 驱动的自动修订
-- Web 工作台已有 SQLite 任务队列、SSE 状态推送、单页编辑/重新生成/恢复、版本并排对比、演讲模式、节奏预估、讲稿手册、模拟答辩与覆盖度、中英文界面和可选多用户登录（`PAPERSTAGE_AUTH` / `PAPERSTAGE_USERS`）
-- 已有 3 篇单 Agent 基线、2 篇串并行和 8 个表格→图表样例的量化报告；样本仍偏小
+- Web 工作台已有 SQLite 任务队列、SSE 状态推送、单页编辑/重新生成/恢复、版本并排对比、版本语义对比与审计时间线、单页评论、PDF 导出、演讲模式、节奏预估、讲稿手册、模拟答辩与覆盖度、中英文界面和可选多用户登录（`PAPERSTAGE_AUTH` / `PAPERSTAGE_USERS`）
+- 已有 3 篇单 Agent 基线、2 篇串并行、8 个旧表格→图表样例和 28 个扩展规划基准用例的量化报告；样本仍偏小
 - 项目状态仍是本地 JSON（没有项目数据库）；任务队列是单进程 SQLite；多用户只有可选登录和项目归属隔离，不支持多进程/多机共享存储或分布式锁
-- 截图 QA 以确定性图像检查为主；可选「视觉检查」把截图交给视觉模型，结果只产出不阻塞的提示；还没有字体回退检测
+- 截图 QA 以确定性图像检查为主，并新增确定性的字体回退检测（本机字体缺失时给不阻塞 warning）；可选「视觉检查」把截图交给视觉模型，结果只产出不阻塞的提示
+- 版本语义快照只对之后的渲染落盘；旧项目没有快照时回退到单页修改历史或截图/分页元数据。PDF 导出依赖 Windows + PowerPoint COM（可注入替身做测试），与 PPTX 下载不同不要求导出审批
+- 评论保存在项目级 `comments.json`，同一项目成员共享评论与解决权限；认证只隔离项目归属，不做单条评论的细粒度权限
 - PDF Figure/Table 已作为 PNG 资产入页；`--table-ocr` 可把表格升级为原生可编辑表格
 - VisualAgent 支持可选生图，但需要单独配置 `IMAGE_MODEL`
 - 结果型表格可生成原生柱状/条形图，密集原生表格可分页。复杂表头和公式表格仍待优化
@@ -741,6 +775,6 @@ $env:PAPERSTAGE_COOKIE_SECURE='1'               # 走 HTTPS 时打开
 
 1. 用外部评审填一轮真正的人工评分，并扩大到 10 篇以上
 2. 扩展复杂表头与公式表格的排版支持
-3. 补充字体回退检测和更多图表类型，完善视觉检查的提示范围
-4. 把表格→图表基准扩展到真实 PDF 表格 OCR 的字形准确率
+3. 补充更多图表类型、主题字体配置和更细的视觉检查提示
+4. 把表格→图表基准扩展到真实 PDF 表格 OCR 的字形准确率（当前 `evals/table_benchmark.py` 是规划基准，`--cache-dir` 只是观察项）
 5. 支持编辑已有 PPTX 的版式/母版，评估 PPT Master 可选后端，并为多进程部署准备共享存储与分布式锁

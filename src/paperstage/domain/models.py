@@ -502,12 +502,14 @@ class ApprovalGate(BaseModel):
     status: ApprovalStatus = ApprovalStatus.PENDING
     decided_by: str = ""
     note: str = ""
+    decided_at: str | None = None
 
 
 class SlideReviewHistory(BaseModel):
     previous: SlideSpec
     questions: list[DefenseQuestion] = Field(default_factory=list)
     previous_image_path: str | None = None
+    edited_at: str | None = None
 
 
 GenerationPhase = Literal["write", "examine", "render", "rerender", "qa", "revise", "preview"]
@@ -518,6 +520,8 @@ class DeckProject(BaseModel):
     output_language: Literal["zh", "en"] = "zh"
     translate_for_output: bool = False
     stage: ProjectStage = ProjectStage.DRAFT
+    created_at: str | None = None
+    outline_generated_at: str | None = None
     generation_phase: GenerationPhase | None = None
     last_web_job_id: str | None = None
     evidence: EvidenceIndex | None = None

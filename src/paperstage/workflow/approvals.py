@@ -1,7 +1,13 @@
+from datetime import datetime, timezone
+
 from ..domain.models import ApprovalGate, ApprovalStatus, DeckProject, ProjectStage
 
 OUTLINE_GATE = "GATE-OUTLINE"
 EXPORT_GATE = "GATE-EXPORT"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def default_gates() -> list[ApprovalGate]:
@@ -33,6 +39,7 @@ def approve_gate(
             gate.status = ApprovalStatus.APPROVED
             gate.decided_by = decided_by
             gate.note = note
+            gate.decided_at = _now_iso()
             return project.model_copy(update={"approvals": gates})
     raise ValueError(f"不存在的审批门禁：{gate_id}")
 
@@ -46,7 +53,9 @@ def gate_status(project: DeckProject, gate_id: str) -> ApprovalStatus:
 
 def reset_gate(project: DeckProject, gate_id: str) -> DeckProject:
     gates = [
-        gate.model_copy(update={"status": ApprovalStatus.PENDING, "decided_by": "", "note": ""})
+        gate.model_copy(update={
+            "status": ApprovalStatus.PENDING, "decided_by": "", "note": "", "decided_at": None,
+        })
         if gate.gate_id == gate_id
         else gate
         for gate in project.approvals

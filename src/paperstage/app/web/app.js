@@ -12,7 +12,7 @@
   const POLL_INTERVAL = 1300;
   const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
   const MAX_BULLETS = 8;
-  const TAB_ORDER = ["outline", "deck", "slide"];
+  const TAB_ORDER = ["outline", "deck", "slide", "audit"];
 
   /* 这些映射在 setLang() 里由 applyLocaleLabels() 按当前词条填充。 */
   let STAGE_LABELS = {};
@@ -25,6 +25,9 @@
   let DIFFICULTY_LABELS = {};
   let SEVERITY_LABELS = {};
   let PACING_TONES = {};
+  let AUDIT_KIND_LABELS = {};
+  let AUDIT_SOURCE_LABELS = {};
+  let DIFF_FIELD_LABELS = {};
 
   /* ------------------------------------------------------------------ 状态 */
 
@@ -84,6 +87,20 @@
     compareLoading: false,
     compareIndex: 0,
     compareRunId: "",
+    auditKey: "",
+    auditLoading: false,
+    auditStructureReady: false,
+    timeline: null,
+    auditRuns: [],
+    diffFrom: "__auto__",
+    diffTo: "",
+    diffSlide: "",
+    diffData: null,
+    diffRequest: 0,
+    comments: null,
+    commentsSlideId: "",
+    commentsProject: "",
+    commentsRequest: 0,
     auth: false,
     user: null,
     view: "canvas",
@@ -296,6 +313,40 @@
       sparse: t("pacing.sparse"),
       ok: t("pacing.ok"),
     };
+    AUDIT_KIND_LABELS = {
+      project_created: t("audit.kind.project_created"),
+      outline_generated: t("audit.kind.outline_generated"),
+      outline_approved: t("audit.kind.outline_approved"),
+      deck_generated: t("audit.kind.deck_generated"),
+      render: t("audit.kind.render"),
+      qa: t("audit.kind.qa"),
+      revision: t("audit.kind.revision"),
+      slide_edited: t("audit.kind.slide_edited"),
+      export_approved: t("audit.kind.export_approved"),
+      pdf_exported: t("audit.kind.pdf_exported"),
+      comment: t("audit.kind.comment"),
+      comment_resolved: t("audit.kind.comment_resolved"),
+    };
+    AUDIT_SOURCE_LABELS = {
+      snapshot: t("audit.source.snapshot"),
+      history: t("audit.source.history"),
+      live: t("audit.source.live"),
+      screenshots: t("audit.source.screenshots"),
+    };
+    DIFF_FIELD_LABELS = {
+      title: t("audit.field.title"),
+      key_message: t("audit.field.key_message"),
+      bullets: t("audit.field.bullets"),
+      evidence_ids: t("audit.field.evidence_ids"),
+      layout: t("audit.field.layout"),
+      speaker_notes: t("audit.field.speaker_notes"),
+      passed: t("audit.field.passed"),
+      blocking: t("audit.field.blocking"),
+      issues: t("audit.field.issues"),
+      outline: t("audit.field.outline"),
+      export: t("audit.field.export"),
+      stage: t("audit.field.stage"),
+    };
   }
 
   async function setLang(lang, { persist = true } = {}) {
@@ -335,6 +386,11 @@
     state.outlineLanguageKey = "";
     state.recentKey = "";
     state.rehearsalKey = "";
+    state.auditKey = "";
+    state.auditStructureReady = false;
+    state.comments = null;
+    state.commentsSlideId = "";
+    state.commentsProject = "";
     render(state.data || { stage: "draft" });
   }
 
@@ -470,8 +526,8 @@
   const canvasHeading = $("canvasHeading");
   const canvasSub = $("canvasSub");
   const tabList = $("tabList");
-  const tabButtons = { outline: $("tabOutline"), deck: $("tabDeck"), slide: $("tabSlide") };
-  const tabPanels = { outline: $("panelOutline"), deck: $("panelDeck"), slide: $("slideReview") };
+  const tabButtons = { outline: $("tabOutline"), deck: $("tabDeck"), slide: $("tabSlide"), audit: $("tabAudit") };
+  const tabPanels = { outline: $("panelOutline"), deck: $("panelDeck"), slide: $("slideReview"), audit: $("panelAudit") };
 
   const loadingState = $("loadingState");
   const emptyState = $("emptyState");
@@ -510,6 +566,9 @@
   const compareOldMeta = $("compareOldMeta");
   const compareCurrentImage = $("compareCurrentImage");
   const compareCurrentMeta = $("compareCurrentMeta");
+  const exportPdfButton = $("exportPdfButton");
+  const pdfLink = $("pdfLink");
+  const panelAudit = $("panelAudit");
   const previewLink = $("previewLink");
   const deliveryNote = $("deliveryNote");
   const contactSheet = $("contactSheet");
@@ -1290,6 +1349,10 @@
     visionQaButton.hidden = !(data.has_pptx && data.model_configured);
     compareButton.hidden = !data.has_pptx;
     visionQaButton.disabled = active || !data.has_pptx;
+    exportPdfButton.hidden = !data.has_pptx;
+    exportPdfButton.disabled = active || !data.has_pptx;
+    pdfLink.hidden = !data.pdf_url;
+    pdfLink.href = data.pdf_url || "#";
     previewLink.hidden = !data.preview_url;
     previewLink.href = data.preview_url || "#";
 
@@ -1401,6 +1464,8 @@
   function clearSlideReview() {
     state.slideDetail = null;
     state.loadedSlideId = "";
+    state.comments = null;
+    state.commentsSlideId = "";
     slideReviewContent.replaceChildren();
     setReviewStatus("");
   }
@@ -1548,6 +1613,22 @@
           <span class="fineprint">${t("slide.save_hint")}</span>
         </div>
       </form>
+
+      <section class="comments" id="slideComments" aria-label="${t("comments.aria")}">
+        <header class="comments-head">
+          <h3 class="eyebrow">${t("comments.title")}</h3>
+          <p class="fineprint">${t("comments.hint")}</p>
+        </header>
+        <p class="fineprint" id="commentsStatus" role="status"></p>
+        <ul class="comment-list" id="commentsList"></ul>
+        <form class="comment-form" id="commentForm" novalidate>
+          <label class="field">
+            <span class="field-label">${t("comments.add_label")}</span>
+            <textarea id="commentText" rows="2" maxlength="2000" placeholder="${t("comments.placeholder")}" required></textarea>
+          </label>
+          <button class="btn" id="addCommentButton" type="submit">${t("comments.add_button")}</button>
+        </form>
+      </section>
     `;
 
     const form = $("slideEditForm");
@@ -1561,6 +1642,14 @@
       renderSlideReview(state.slideDetail);
       setReviewStatus(t("slide.status_reset"));
     });
+    const commentForm = $("commentForm");
+    if (commentForm) commentForm.addEventListener("submit", submitComment);
+    const commentsList = $("commentsList");
+    if (commentsList) {
+      commentsList.addEventListener("click", handleCommentAction);
+      commentsList.addEventListener("submit", handleCommentReply);
+    }
+    loadComments(slide.slide_id);
     const phase = state.data?.resume_phase;
     setFormDisabled(jobActive(state.data?.job) || Boolean(phase && phase !== "preview"));
     setBusy(state.busy);
@@ -1606,6 +1695,170 @@
       setReviewStatus(error.message, "error");
     }
     updateInspector();
+  }
+
+  /* ------------------------------------------------------------------ 单页评论 */
+
+  function commentTime(iso) {
+    if (!iso) return "";
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return iso;
+    return date.toLocaleString(state.lang === "en" ? "en" : "zh-CN");
+  }
+
+  async function loadComments(slideId, { force = false } = {}) {
+    const project = state.projectId;
+    if (!project || !slideId) return;
+    if (
+      !force &&
+      state.commentsProject === project &&
+      state.commentsSlideId === slideId &&
+      state.comments
+    ) {
+      renderComments();
+      return;
+    }
+    const request = ++state.commentsRequest;
+    try {
+      const response = await fetch(
+        `/api/projects/${project}/comments?slide_id=${encodeURIComponent(slideId)}`,
+        { cache: "no-store" },
+      );
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      if (request !== state.commentsRequest || state.projectId !== project || state.slideId !== slideId) return;
+      state.comments = data.comments || [];
+      state.commentsSlideId = slideId;
+      state.commentsProject = project;
+      renderComments();
+    } catch (error) {
+      if (request !== state.commentsRequest) return;
+      const status = $("commentsStatus");
+      if (status) setText(status, error.message || t("comments.load_failed"));
+    }
+  }
+
+  function renderComments() {
+    const list = $("commentsList");
+    const status = $("commentsStatus");
+    if (!list) return;
+    const comments = state.comments || [];
+    if (status) setText(status, "");
+    if (!comments.length) {
+      list.innerHTML = html`<li class="comment-empty">${t("comments.empty")}</li>`;
+      return;
+    }
+    list.innerHTML = comments.map((comment) => html`
+      <li class="comment-item" data-comment-id="${comment.id}" data-resolved="${comment.resolved ? "true" : "false"}">
+        <header class="comment-meta">
+          <strong>${comment.author || t("comments.anonymous")}</strong>
+          <span class="num">${commentTime(comment.created_at)}</span>
+          <span class="comment-state">${comment.resolved ? t("comments.resolved") : t("comments.open")}</span>
+        </header>
+        <p class="comment-text">${comment.text}</p>
+        ${(comment.replies || []).length ? html`
+          <ul class="comment-replies">
+            ${join((comment.replies || []).map((reply) => html`
+              <li>
+                <strong>${reply.author || t("comments.anonymous")}</strong>
+                <span class="num">${commentTime(reply.created_at)}</span>
+                <p>${reply.text}</p>
+              </li>
+            `))}
+          </ul>
+        ` : ""}
+        <div class="comment-actions">
+          <button class="btn btn-quiet" type="button" data-comment-resolve="${comment.id}">
+            ${comment.resolved ? t("comments.reopen") : t("comments.resolve")}
+          </button>
+          <button class="btn btn-quiet" type="button" data-comment-delete="${comment.id}">${t("comments.delete")}</button>
+        </div>
+        <form class="comment-reply" data-comment-reply-form="${comment.id}">
+          <input type="text" maxlength="2000" placeholder="${t("comments.reply_placeholder")}" aria-label="${t("comments.reply_placeholder")}" required>
+          <button class="btn btn-quiet" type="submit">${t("comments.reply_button")}</button>
+        </form>
+      </li>
+    `).join("");
+  }
+
+  function setCommentsStatus(message) {
+    const status = $("commentsStatus");
+    if (status) setText(status, message || "");
+  }
+
+  async function submitComment(event) {
+    event.preventDefault();
+    const slideId = state.loadedSlideId;
+    const project = state.projectId;
+    const input = $("commentText");
+    const text = input ? input.value.trim() : "";
+    if (!project || !slideId || !text) return;
+    try {
+      const response = await fetch(`/api/projects/${project}/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slide_id: slideId, text }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      if (input) input.value = "";
+      await loadComments(slideId, { force: true });
+    } catch (error) {
+      setCommentsStatus(error.message || t("comments.save_failed"));
+    }
+  }
+
+  async function handleCommentAction(event) {
+    const resolveButton = event.target.closest("[data-comment-resolve]");
+    const deleteButton = event.target.closest("[data-comment-delete]");
+    const project = state.projectId;
+    const slideId = state.loadedSlideId;
+    if (!project || !slideId) return;
+    try {
+      if (resolveButton) {
+        const comment = (state.comments || []).find((item) => item.id === resolveButton.dataset.commentResolve);
+        if (!comment) return;
+        const response = await fetch(`/api/projects/${project}/comments/${comment.id}/resolve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ resolved: !comment.resolved }),
+        });
+        if (!response.ok) throw new Error(await readError(response));
+        await loadComments(slideId, { force: true });
+      } else if (deleteButton) {
+        if (!window.confirm(t("comments.confirm_delete"))) return;
+        const response = await fetch(
+          `/api/projects/${project}/comments/${deleteButton.dataset.commentDelete}`,
+          { method: "DELETE" },
+        );
+        if (!response.ok) throw new Error(await readError(response));
+        await loadComments(slideId, { force: true });
+      }
+    } catch (error) {
+      setCommentsStatus(error.message || t("comments.save_failed"));
+    }
+  }
+
+  async function handleCommentReply(event) {
+    const form = event.target.closest("[data-comment-reply-form]");
+    if (!form) return;
+    event.preventDefault();
+    const project = state.projectId;
+    const slideId = state.loadedSlideId;
+    const input = form.querySelector("input");
+    const text = input ? input.value.trim() : "";
+    if (!project || !slideId || !text) return;
+    try {
+      const response = await fetch(`/api/projects/${project}/comments/${form.dataset.commentReplyForm}/replies`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      if (input) input.value = "";
+      await loadComments(slideId, { force: true });
+    } catch (error) {
+      setCommentsStatus(error.message || t("comments.save_failed"));
+    }
   }
 
   async function submitSlideEdit(event) {
@@ -1765,6 +2018,27 @@
     }
   }
 
+  /* ------------------------------------------------------------------ PDF 导出 */
+
+  async function exportPdf() {
+    if (!state.projectId || state.busy) return;
+    const projectId = state.projectId;
+    exportPdfButton.disabled = true;
+    showNotice(t("pdf.exporting"));
+    try {
+      const response = await fetch(`/api/projects/${projectId}/export/pdf`, { method: "POST" });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      if (state.projectId !== projectId) return;
+      showNotice(t("pdf.exported", { filename: data.filename || "PDF" }));
+      await fetchProject();
+    } catch (error) {
+      if (state.projectId === projectId) showNotice(error.message || t("pdf.export_failed"));
+    } finally {
+      if (state.projectId === projectId) exportPdfButton.disabled = false;
+    }
+  }
+
   /* ------------------------------------------------------------------ 版本并排对比 */
 
   async function openCompare() {
@@ -1862,6 +2136,346 @@
   function stepCompare(delta) {
     state.compareIndex += delta;
     renderCompare();
+  }
+
+  /* ------------------------------------------------------------------ 画布：审计与版本 */
+
+  function auditTimeLabel(iso) {
+    if (!iso) return t("audit.time_unknown");
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return iso;
+    return date.toLocaleString(state.lang === "en" ? "en" : "zh-CN");
+  }
+
+  function formatDiffValue(value) {
+    if (value === null || value === undefined) return "—";
+    if (Array.isArray(value)) return value.length ? value.join("\n") : "—";
+    if (typeof value === "boolean") return value ? t("audit.yes") : t("audit.no");
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value) || "—";
+  }
+
+  function diffStatusLabel(status) {
+    const map = {
+      changed: t("audit.status.changed"),
+      unchanged: t("audit.status.unchanged"),
+      added: t("audit.status.added"),
+      removed: t("audit.status.removed"),
+      unknown: t("audit.status.unknown"),
+    };
+    return map[status] || status;
+  }
+
+  function renderAudit(data) {
+    const panel = panelAudit;
+    if (!panel) return;
+    if (!data || !state.projectId) {
+      panel.innerHTML = "";
+      state.auditStructureReady = false;
+      return;
+    }
+    if (!state.auditStructureReady) {
+      panel.innerHTML = html`
+        <header class="panel-head">
+          <div>
+            <h2 class="panel-title">${t("audit.title")}</h2>
+            <p class="panel-note">${t("audit.note")}</p>
+          </div>
+        </header>
+        <section class="audit-section">
+          <h3 class="eyebrow">${t("audit.timeline_title")}</h3>
+          <ol class="audit-timeline" id="auditTimeline"></ol>
+        </section>
+        <section class="audit-section">
+          <h3 class="eyebrow">${t("audit.diff_title")}</h3>
+          <form class="audit-diff-controls" id="diffForm">
+            <label class="field field-compact">
+              <span class="field-label">${t("audit.from_label")}</span>
+              <select id="diffFrom"></select>
+            </label>
+            <label class="field field-compact">
+              <span class="field-label">${t("audit.to_label")}</span>
+              <select id="diffTo"></select>
+            </label>
+            <label class="field field-compact">
+              <span class="field-label">${t("audit.slide_label")}</span>
+              <select id="diffSlide"></select>
+            </label>
+            <button class="btn" id="diffRefresh" type="submit">${t("audit.refresh")}</button>
+          </form>
+          <p class="fineprint" id="auditDiffStatus" role="status"></p>
+          <div id="diffResult"></div>
+        </section>
+      `;
+      state.auditStructureReady = true;
+      $("diffForm").addEventListener("submit", (event) => {
+        event.preventDefault();
+        loadDiff();
+      });
+      $("diffFrom").addEventListener("change", () => {
+        state.diffFrom = $("diffFrom").value;
+        loadDiff();
+      });
+      $("diffTo").addEventListener("change", () => {
+        state.diffTo = $("diffTo").value;
+        loadDiff();
+      });
+      $("diffSlide").addEventListener("change", () => {
+        state.diffSlide = $("diffSlide").value;
+        loadDiff();
+      });
+    }
+    const key = JSON.stringify([
+      state.projectId,
+      data.updated_ts || "",
+      data.job?.finished_at || "",
+      data.job?.status || "",
+    ]);
+    if (state.tab === "audit" && state.auditKey !== key && !state.auditLoading) {
+      state.auditKey = key;
+      loadAudit();
+    }
+  }
+
+  async function loadAudit() {
+    const projectId = state.projectId;
+    if (!projectId || state.auditLoading) return;
+    state.auditLoading = true;
+    const status = $("auditDiffStatus");
+    if (status) setText(status, t("audit.loading"));
+    try {
+      const [timelineResponse, runsResponse] = await Promise.all([
+        fetch(`/api/projects/${projectId}/timeline`, { cache: "no-store" }),
+        fetch(`/api/projects/${projectId}/renders`, { cache: "no-store" }),
+      ]);
+      if (!timelineResponse.ok) throw new Error(await readError(timelineResponse));
+      if (!runsResponse.ok) throw new Error(await readError(runsResponse));
+      const [timelineData, runsData] = await Promise.all([timelineResponse.json(), runsResponse.json()]);
+      if (state.projectId !== projectId) return;
+      state.timeline = timelineData.events || [];
+      state.auditRuns = (runsData.runs || []).filter((run) => run.pages > 0 || run.has_pptx);
+      renderTimeline();
+      populateDiffControls();
+      await loadDiff();
+    } catch (error) {
+      if (state.projectId !== projectId) return;
+      if (status) setText(status, error.message || t("audit.load_failed"));
+    } finally {
+      state.auditLoading = false;
+    }
+  }
+
+  function renderTimeline() {
+    const list = $("auditTimeline");
+    if (!list) return;
+    const events = state.timeline || [];
+    if (!events.length) {
+      list.innerHTML = html`<li class="audit-empty">${t("audit.timeline_empty")}</li>`;
+      return;
+    }
+    list.innerHTML = events.map((event) => html`
+      <li class="audit-event" data-kind="${event.kind}">
+        <time class="audit-time" datetime="${event.timestamp || ""}">${auditTimeLabel(event.timestamp)}</time>
+        <div class="audit-event-body">
+          <span class="audit-kind">${AUDIT_KIND_LABELS[event.kind] || event.kind}</span>
+          <p class="audit-summary">${event.summary}</p>
+          ${event.detail ? html`<p class="fineprint">${event.detail}</p>` : ""}
+        </div>
+      </li>
+    `).join("");
+  }
+
+  function runOptionLabel(run) {
+    const when = run.created_at
+      ? new Date(run.created_at).toLocaleString(state.lang === "en" ? "en" : "zh-CN")
+      : run.run_id;
+    const parts = [when, `${run.pages}${t("compare.pages")}`];
+    if (run.is_current) parts.push(t("compare.current"));
+    if (run.has_snapshot) parts.push(t("audit.has_snapshot"));
+    return parts.join(" · ");
+  }
+
+  function populateDiffControls() {
+    const fromSelect = $("diffFrom");
+    const toSelect = $("diffTo");
+    const slideSelect = $("diffSlide");
+    if (!fromSelect || !toSelect || !slideSelect) return;
+    const runs = state.auditRuns || [];
+    const current = runs.find((run) => run.is_current) || runs[0] || null;
+    fromSelect.replaceChildren(
+      new Option(t("audit.auto_from"), "__auto__"),
+      new Option(t("audit.history_from"), "history"),
+      ...runs.map((run) => new Option(runOptionLabel(run), run.run_id)),
+    );
+    if (![...fromSelect.options].some((option) => option.value === state.diffFrom)) {
+      state.diffFrom = "__auto__";
+    }
+    fromSelect.value = state.diffFrom;
+    toSelect.replaceChildren(...runs.map((run) => new Option(runOptionLabel(run), run.run_id)));
+    toSelect.disabled = !runs.length;
+    if (state.diffTo && runs.some((run) => run.run_id === state.diffTo)) {
+      toSelect.value = state.diffTo;
+    } else if (current) {
+      state.diffTo = current.run_id;
+      toSelect.value = current.run_id;
+    } else {
+      state.diffTo = "";
+      toSelect.value = "";
+    }
+    const slides = state.data?.slides || [];
+    slideSelect.replaceChildren(
+      new Option(t("audit.slide_all"), ""),
+      ...slides.map((slide) => new Option(`${slide.slide_id} · ${slide.title}`, slide.slide_id)),
+    );
+    if (slides.some((slide) => slide.slide_id === state.diffSlide)) {
+      slideSelect.value = state.diffSlide;
+    } else {
+      state.diffSlide = "";
+      slideSelect.value = "";
+    }
+  }
+
+  async function loadDiff() {
+    const projectId = state.projectId;
+    if (!projectId) return;
+    const result = $("diffResult");
+    const status = $("auditDiffStatus");
+    if (!result) return;
+    const request = ++state.diffRequest;
+    const params = new URLSearchParams();
+    if (state.diffFrom && state.diffFrom !== "__auto__") params.set("from_run", state.diffFrom);
+    if (state.diffTo) params.set("to_run", state.diffTo);
+    if (state.diffSlide) params.set("slide_id", state.diffSlide);
+    if (status) setText(status, t("audit.diff_loading"));
+    try {
+      const response = await fetch(`/api/projects/${projectId}/diff?${params.toString()}`, { cache: "no-store" });
+      if (!response.ok) throw new Error(await readError(response));
+      const diff = await response.json();
+      if (request !== state.diffRequest || state.projectId !== projectId) return;
+      state.diffData = diff;
+      if (status) setText(status, "");
+      renderDiff(diff);
+    } catch (error) {
+      if (request !== state.diffRequest) return;
+      if (status) setText(status, error.message || t("audit.diff_failed"));
+      result.innerHTML = "";
+    }
+  }
+
+  function renderDiff(diff) {
+    const container = $("diffResult");
+    if (!container || !diff) return;
+    const parts = [];
+    const fromSource = AUDIT_SOURCE_LABELS[diff.from?.source] || diff.from?.source || "";
+    const toSource = AUDIT_SOURCE_LABELS[diff.to?.source] || diff.to?.source || "";
+    parts.push(html`
+      <p class="audit-diff-meta">
+        ${t("audit.source_label", { source: fromSource })} → ${t("audit.source_label", { source: toSource })}
+      </p>
+    `);
+    const screenshots = diff.screenshots || {};
+    if (screenshots.changed) {
+      parts.push(html`
+        <p class="fineprint">${t("audit.screenshots_changed", {
+          before: screenshots.before?.pages ?? "—",
+          after: screenshots.after?.pages ?? "—",
+        })}</p>
+      `);
+      if ((screenshots.changed_slides || []).length) {
+        parts.push(html`
+          <p class="fineprint">${t("audit.screenshots_changed_slides", {
+            slides: screenshots.changed_slides.join(t("list.comma")),
+          })}</p>
+        `);
+      }
+    }
+    if (!diff.available) {
+      parts.push(html`<p class="review-empty">${t("audit.text_unavailable")}</p>`);
+    } else {
+      const summary = diff.summary || {};
+      parts.push(html`
+        <p class="audit-diff-summary">${t("audit.summary", {
+          changed: summary.changed || 0,
+          unchanged: summary.unchanged || 0,
+          unknown: summary.unknown || 0,
+        })}</p>
+      `);
+      const qa = diff.qa;
+      if (qa && qa.before && qa.after) {
+        const beforeState = `${qa.before.passed ? t("audit.qa_passed") : t("audit.qa_failed")} · ${t("audit.qa_blocking", { count: qa.before.blocking || 0 })}`;
+        const afterState = `${qa.after.passed ? t("audit.qa_passed") : t("audit.qa_failed")} · ${t("audit.qa_blocking", { count: qa.after.blocking || 0 })}`;
+        parts.push(html`
+          <section class="diff-block">
+            <h4>${t("audit.qa_title")}</h4>
+            <p class="fineprint">${t("audit.qa_state", { before: beforeState, after: afterState })}</p>
+            ${(qa.added_issues || []).length
+              ? join(qa.added_issues.map((issue) => html`
+                  <p class="diff-issue">${t("audit.qa_added_issue", { message: issue.message })}</p>
+                `))
+              : ""}
+            ${(qa.removed_issues || []).length
+              ? join(qa.removed_issues.map((issue) => html`
+                  <p class="diff-issue">${t("audit.qa_removed_issue", { message: issue.message })}</p>
+                `))
+              : ""}
+          </section>
+        `);
+      }
+      const approvals = diff.approvals;
+      if (approvals && approvals.changed) {
+        parts.push(html`
+          <section class="diff-block">
+            <h4>${t("audit.approvals_title")}</h4>
+            ${join((approvals.changes || []).map((change) => html`
+              <p class="diff-change-line">${t("audit.approval_change", {
+                field: DIFF_FIELD_LABELS[change.field] || change.field,
+                before: formatDiffValue(change.before),
+                after: formatDiffValue(change.after),
+              })}</p>
+            `))}
+          </section>
+        `);
+      }
+      const slides = diff.slides || [];
+      if (!slides.length) {
+        parts.push(html`<p class="review-empty">${t("audit.no_changes")}</p>`);
+      } else {
+        parts.push(join(slides.map((entry) => html`
+          <article class="diff-slide" data-status="${entry.status}">
+            <header class="diff-slide-head">
+              <strong>${entry.slide_id}</strong>
+              <span class="audit-status">${diffStatusLabel(entry.status)}</span>
+              <span class="fineprint">${entry.after?.title || entry.before?.title || ""}</span>
+            </header>
+            ${(entry.changes || []).length
+              ? join((entry.changes || []).map((change) => html`
+                  <div class="diff-row">
+                    <span class="diff-field">${DIFF_FIELD_LABELS[change.field] || change.field}</span>
+                    <div class="diff-values">
+                      <div class="diff-before">
+                        <span class="fineprint">${t("audit.before")}</span>
+                        <pre>${formatDiffValue(change.before)}</pre>
+                      </div>
+                      <div class="diff-after">
+                        <span class="fineprint">${t("audit.after")}</span>
+                        <pre>${formatDiffValue(change.after)}</pre>
+                      </div>
+                    </div>
+                  </div>
+                `))
+              : ""}
+          </article>
+        `)));
+      }
+    }
+    if ((diff.notes || []).length) {
+      parts.push(html`
+        <div class="audit-notes">
+          ${join(diff.notes.map((note) => html`<p class="fineprint">${note}</p>`))}
+        </div>
+      `);
+    }
+    container.innerHTML = parts.join("");
   }
 
   /* ------------------------------------------------------------------ 检查器：单页上下文 */
@@ -2252,10 +2866,12 @@
   function tabAvailability(data) {
     const outline = data?.outline || [];
     const slides = data?.slides || [];
+    const deck = Boolean(data?.has_pptx) || Boolean(data?.has_deck);
     return {
       outline: outline.length > 0,
-      deck: Boolean(data?.has_pptx) || Boolean(data?.has_deck),
+      deck,
       slide: slides.length > 0,
+      audit: outline.length > 0 || deck,
     };
   }
 
@@ -2278,6 +2894,7 @@
       tabButtons[name].tabIndex = selected ? 0 : -1;
       tabPanels[name].hidden = !selected;
     });
+    if (hasProject && tab === "audit" && state.available.audit) renderAudit(state.data || {});
     updateInspector();
   }
 
@@ -2507,6 +3124,7 @@
     renderOutline(data);
     renderDeck(data);
     const reloaded = renderSlidePicker(data);
+    renderAudit(data);
 
     const showSkeleton =
       (Boolean(state.projectId) && !state.hydrated) || (active && !hasContent);
@@ -2641,6 +3259,20 @@
     state.pollingJob = false;
     state.projectRequest += 1;
     state.slideRequest += 1;
+    state.auditKey = "";
+    state.auditStructureReady = false;
+    state.auditLoading = false;
+    state.timeline = null;
+    state.auditRuns = [];
+    state.diffFrom = "__auto__";
+    state.diffTo = "";
+    state.diffSlide = "";
+    state.diffData = null;
+    state.diffRequest += 1;
+    state.comments = null;
+    state.commentsSlideId = "";
+    state.commentsProject = "";
+    state.commentsRequest += 1;
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -2702,6 +3334,20 @@
       state.gallery = [];
       state.slideDetail = null;
       state.pendingSlideReload = false;
+      state.auditKey = "";
+      state.auditStructureReady = false;
+      state.auditLoading = false;
+      state.timeline = null;
+      state.auditRuns = [];
+      state.diffFrom = "__auto__";
+      state.diffTo = "";
+      state.diffSlide = "";
+      state.diffData = null;
+      state.diffRequest += 1;
+      state.comments = null;
+      state.commentsSlideId = "";
+      state.commentsProject = "";
+      state.commentsRequest += 1;
       clearSlideReview();
       showNotice("");
       try {
@@ -2938,6 +3584,7 @@
   presenterButton.addEventListener("click", openPresenter);
   visionQaButton.addEventListener("click", runVisionQA);
   compareButton.addEventListener("click", openCompare);
+  exportPdfButton.addEventListener("click", exportPdf);
   compareRunSelect.addEventListener("change", () => {
     state.compareRunId = compareRunSelect.value;
     state.compareIndex = 0;

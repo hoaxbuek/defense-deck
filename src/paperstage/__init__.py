@@ -12,6 +12,8 @@ from .features.slide_review.examiner import (
 from .features.slide_review.pacing import estimate_speech_seconds, pacing_report
 from .features.outline.paper import LocalPaperExtractor
 from .rendering.layouts import academic_layouts, layout_id_for
+from .rendering.fonts import FontFallbackChecker
+from .rendering.pdf_export import PDFExporter, PowerPointPDFExporter
 from .rendering.qa import RenderQA
 from .rendering.renderer import FixedTemplateRenderer, estimate_text_height
 from .rendering.screenshots import PowerPointScreenshotExporter, ScreenshotExporter
@@ -84,6 +86,7 @@ __all__ = [
     "EvidenceKind",
     "ExaminerReport",
     "FixedTemplateRenderer",
+    "FontFallbackChecker",
     "HeuristicDirector",
     "HeuristicExaminer",
     "HeuristicSlideWriter",
@@ -96,6 +99,8 @@ __all__ = [
     "OpenAICompatibleExaminer",
     "OpenAICompatibleImageGenerator",
     "OpenAICompatibleSlideWriter",
+    "PDFExporter",
+    "PowerPointPDFExporter",
     "PowerPointScreenshotExporter",
     "SlideAssembler",
     "SpecialistSlideWriter",

@@ -13,6 +13,7 @@ from ..domain.models import (
     TableCellLocation,
     TextFrameReceipt,
 )
+from .fonts import FontFallbackChecker
 
 
 class RenderQA:
@@ -20,9 +21,14 @@ class RenderQA:
         self,
         require_screenshots: bool = True,
         overlap_tolerance_pt: float = 2,
+        *,
+        font_checker: FontFallbackChecker | None = None,
+        check_fonts: bool = True,
     ) -> None:
         self.require_screenshots = require_screenshots
         self.overlap_tolerance_pt = overlap_tolerance_pt
+        self.font_checker = font_checker
+        self.check_fonts = check_fonts
 
     def review(self, deck: DeckSpec, receipt: RenderReceipt) -> QAReport:
         issues: list[QAIssue] = []
@@ -89,6 +95,17 @@ class RenderQA:
             self._check_overlaps(slide.slide_id, rendered, add)
             if self.require_screenshots:
                 self._check_screenshot(deck, slide.slide_id, rendered, add)
+
+        if self.check_fonts:
+            checker = self.font_checker or FontFallbackChecker()
+            for font in checker.missing_fonts(deck, receipt):
+                add(
+                    None,
+                    QACategory.RENDER,
+                    IssueSeverity.WARNING,
+                    f"字体 {font} 在本机不可用，演示时可能发生字体回退",
+                    "安装该字体，或改用本机可用字体；可用 PAPERSTAGE_AVAILABLE_FONTS 显式声明可用字体。",
+                )
 
         return QAReport(issues=issues)
 

@@ -173,6 +173,7 @@
           <button type="button" role="tab" id="tabOutline" data-tab="outline" aria-controls="panelOutline" aria-selected="true">大纲</button>
           <button type="button" role="tab" id="tabDeck" data-tab="deck" aria-controls="panelDeck" aria-selected="false" disabled>成稿</button>
           <button type="button" role="tab" id="tabSlide" data-tab="slide" aria-controls="slideReview" aria-selected="false" disabled>单页</button>
+          <button type="button" role="tab" id="tabAudit" data-tab="audit" aria-controls="panelAudit" aria-selected="false" disabled>审计/版本</button>
         </div>
       </header>
 
@@ -254,6 +255,8 @@
             <a class="btn" id="handoutLink" href="#" target="_blank" rel="noopener" hidden>讲稿手册</a>
             <button class="btn" id="visionQaButton" type="button" hidden>视觉检查</button>
             <button class="btn" id="compareButton" type="button" hidden>版本对比</button>
+            <button class="btn" id="exportPdfButton" type="button" hidden>导出 PDF</button>
+            <a class="btn" id="pdfLink" href="#" hidden>下载 PDF</a>
             <a class="btn" id="previewLink" href="#" target="_blank" rel="noopener" hidden>查看总览图</a>
             <p class="action-note" id="deliveryNote"></p>
           </div>
@@ -308,6 +311,8 @@
           <p class="review-status" id="slideReviewStatus" role="status"></p>
           <div class="review-body" id="slideReviewContent"></div>
         </section>
+
+        <section class="tabpanel" id="panelAudit" role="tabpanel" aria-labelledby="tabAudit" hidden></section>
       </div>
     </section>
 

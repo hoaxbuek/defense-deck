@@ -2504,3 +2504,245 @@ details[open].item > summary::before {
 .login-card .btn {
   margin-top: 0.35rem;
 }
+
+/* ------------------------------------------------------------------ 审计与版本 */
+/* 时间线 + 版本语义对比 */
+
+.audit-section {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+.audit-timeline {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.audit-event {
+  display: grid;
+  grid-template-columns: minmax(9rem, 12rem) 1fr;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.audit-time {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-kind {
+  display: inline-block;
+  margin-bottom: 0.2rem;
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.audit-summary {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.audit-diff-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.audit-diff-meta,
+.audit-diff-summary {
+  margin: 0.4rem 0;
+}
+
+.audit-diff-meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.diff-block {
+  margin: 0.75rem 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.diff-block h4 {
+  margin: 0 0 0.35rem;
+  font-size: 0.9rem;
+}
+
+.diff-issue,
+.diff-change-line {
+  margin: 0.25rem 0;
+}
+
+.diff-slide {
+  margin: 0.6rem 0;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.diff-slide[data-status="changed"] {
+  border-left: 3px solid var(--accent);
+}
+
+.diff-slide[data-status="unknown"] {
+  border-left: 3px solid var(--rule-strong);
+}
+
+.diff-slide-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.audit-status {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.diff-row {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--rule);
+}
+
+.diff-field {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.diff-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.diff-values pre {
+  margin: 0.2rem 0 0;
+  padding: 0.4rem 0.5rem;
+  border-radius: var(--radius);
+  background: var(--surface-sunken, #f4f5f3);
+  font-family: inherit;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .audit-event,
+  .diff-values {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ------------------------------------------------------------------ 单页评论 */
+
+.comments {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+  display: grid;
+  gap: 0.65rem;
+}
+
+.comments-head {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.comment-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.comment-item {
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.comment-item[data-resolved="true"] {
+  opacity: 0.72;
+}
+
+.comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+
+.comment-state {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.comment-text {
+  margin: 0 0 0.45rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.comment-replies {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.4rem 0 0.5rem;
+  padding-left: 0.9rem;
+  border-left: 2px solid var(--rule);
+  list-style: none;
+  font-size: 0.9rem;
+}
+
+.comment-replies p {
+  margin: 0.15rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.comment-actions,
+.comment-reply,
+.comment-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.45rem;
+}
+
+.comment-reply input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font: inherit;
+}
+
+.comment-form .field {
+  flex: 1 1 18rem;
+}

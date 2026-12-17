@@ -22,6 +22,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 from ..features.outline.director import build_director
 from ..features.outline.language_selection import OutlineLanguageChange, OutlineVersion, evidence_in_language
+from ..features.collaboration.comments import (
+    CommentError,
+    CommentNotFound,
+    add_comment,
+    add_reply,
+    delete_comment,
+    list_comments,
+    set_comment_resolved,
+)
 from ..features.slide_review.examiner import build_examiner
 from ..features.slide_review.pacing import pacing_report
 from ..features.slide_review.rehearsal import (
@@ -40,6 +49,16 @@ from ..features.slide_review.revision import (
     build_regenerate_request,
     build_slide_reviser,
 )
+from ..features.versioning.diff import diff_screenshots, diff_snapshots
+from ..features.versioning.snapshots import (
+    build_deck_snapshot,
+    load_deck_snapshot,
+    now_iso,
+    record_deck_snapshot,
+    record_spec_snapshot,
+    snapshot_slide,
+)
+from ..features.versioning.timeline import build_timeline
 from ..features.writing.slide_writer import build_slide_writer, writing_slides
 from ..features.writing.table_reader import TableReader, transcribe_tables
 from ..language import OutputLanguage, normalize
@@ -65,6 +84,7 @@ from ..features.outline.paper import LocalPaperExtractor
 from ..rendering.handout import handout_filename, handout_html, handout_markdown
 from ..rendering.layouts import academic_layouts
 from ..rendering.qa import RenderQA
+from ..rendering.pdf_export import PowerPointPDFExporter
 from ..rendering.renderer import FixedTemplateRenderer
 from ..rendering.screenshots import PowerPointScreenshotExporter
 from ..rendering.template import TemplateFillerRenderer
@@ -78,7 +98,7 @@ from ..workflow.approvals import (
 )
 from ..workflow.jobs import JobManager, JobState
 from ..workflow.metrics import measure_agent
-from ..workflow.store import ProjectStore
+from ..workflow.store import ProjectStore, write_json_atomic
 from .auth import (
     COOKIE_NAME,
     SESSION_TTL_SECONDS,
@@ -367,6 +387,58 @@ def _build_renderer(*, screenshots: bool = True):
     return FixedTemplateRenderer(screenshot_exporter=exporter)
 
 
+def _record_snapshot(project: DeckProject) -> None:
+    """Best-effort compact snapshot for the current render version."""
+    try:
+        record_deck_snapshot(project)
+    except OSError as exc:  # pragma: no cover - defensive
+        logging.getLogger(__name__).warning("写入版本快照失败：%s", exc)
+
+
+def _build_pdf_exporter():
+    return PowerPointPDFExporter()
+
+
+def _pdf_export_record(project_dir: Path) -> dict | None:
+    path = project_dir / "exports" / "pdf-export.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _pdf_export_path(project_dir: Path) -> Path | None:
+    record = _pdf_export_record(project_dir)
+    if not record:
+        return None
+    raw = str(record.get("file") or "").strip()
+    if not raw:
+        return None
+    exports_dir = (project_dir / "exports").resolve()
+    path = (project_dir / raw).resolve()
+    if not path.is_relative_to(exports_dir) or not path.is_file():
+        return None
+    return path
+
+
+def _render_run_directory(project_dir: Path, run_id: str) -> Path | None:
+    version = re.fullmatch(rf"({_RENDER_BATCH})(?:-({_RENDER_ROUND}))?", run_id or "")
+    if version is None:
+        return None
+    batch, round_name = version.groups()
+    directory = project_dir / "renders" / batch
+    if round_name is not None:
+        directory = directory / round_name
+    return directory if directory.is_dir() else None
+
+
+def _run_by_id(runs: list[dict], run_id: str | None) -> dict | None:
+    return next((run for run in runs if run.get("run_id") == run_id), None)
+
+
 def _model_configured() -> bool:
     return bool(os.getenv("LLM_API_KEY") and os.getenv("LLM_MODEL"))
 
@@ -446,6 +518,7 @@ def _outline_language_job(project_id: str, options: dict, change: OutlineLanguag
         updated = current.model_copy(update={
             "output_language": change.language, "outline": outline, "last_web_job_id": job_id,
             "translate_for_output": not offline,
+            "outline_generated_at": now_iso(),
         })
         updated.validate()
         return updated
@@ -520,6 +593,8 @@ def _outline_job(project_id: str, options: dict, job_id: str) -> None:
         paper=index.paper,
         output_language=language,
         stage=ProjectStage.OUTLINE_READY,
+        created_at=now_iso(),
+        outline_generated_at=now_iso(),
         last_web_job_id=job_id,
         evidence=index,
         outline=outline,
@@ -660,6 +735,7 @@ def _generate_job(project_id: str, options: dict, job_id: str) -> None:
             examine=examine,
             evidence=evidence,
             initial_render=(project.require_render(), project.qa),
+            on_render=record_spec_snapshot,
         )
         if outcome.warnings:
             logging.getLogger(__name__).warning("自动修订提示：%s", "；".join(outcome.warnings))
@@ -672,6 +748,7 @@ def _generate_job(project_id: str, options: dict, job_id: str) -> None:
         raise RuntimeError("成稿文件或截图不可用。已保留稿件，可以重试渲染。")
     app.state.jobs.update(project_id, "生成页面预览", "preview")
     _make_contact_sheet(project)
+    _record_snapshot(project)
     advance(None, last_web_job_id=job_id)
 
 def _commit_slide_change(
@@ -709,7 +786,7 @@ def _commit_slide_change(
         "slide_review_history": {
             **project.slide_review_history,
             slide_id: SlideReviewHistory(previous=previous, questions=_slide_questions(project, slide_id),
-                                         previous_image_path=previous_image),
+                                         previous_image_path=previous_image, edited_at=now_iso()),
         },
     })
     updated = reset_gate(updated, EXPORT_GATE)
@@ -818,6 +895,7 @@ def _finish_edit_preview(project_id: str, project: DeckProject) -> None:
         _save(project_id, project.model_copy(update={"generation_phase": "rerender"}))
         raise RuntimeError("截图文件缺失。已保存本页修改，可以重试渲染。")
     _make_contact_sheet(project)
+    _record_snapshot(project)
     _save(project_id, project.model_copy(update={"generation_phase": None}))
 
 
@@ -1073,6 +1151,7 @@ def _status_fingerprint(data: dict) -> str:
         job.get("message"),
         job.get("finished_at"),
         data.get("pptx_url"),
+        data.get("pdf_url"),
         data.get("preview_url"),
         data.get("has_deck"),
         data.get("has_pptx"),
@@ -1215,6 +1294,7 @@ def _render_runs(project_dir: Path, project: DeckProject | None) -> list[dict]:
                 "pages": len(shots),
                 "page_refs": page_refs,
                 "has_pptx": pptx is not None,
+                "has_snapshot": (directory / "deck-snapshot.json").is_file(),
                 "created_at": datetime.fromtimestamp(created, tz=timezone.utc).isoformat(),
                 "created_ts": created,
                 "screenshots": [
@@ -1266,6 +1346,186 @@ async def render_screenshot(project_id: str, run_id: str, index: int) -> FileRes
     return FileResponse(path, media_type="image/png")
 
 
+def _history_snapshot(project: DeckProject | None, run_directory: Path | None, *, any_location: bool = False) -> dict | None:
+    """Fallback document built from slide edit history for older projects."""
+    if project is None or not project.slide_review_history:
+        return None
+    root = run_directory.resolve() if run_directory is not None else None
+    slides = []
+    for history in project.slide_review_history.values():
+        if not any_location:
+            if root is None or not history.previous_image_path:
+                continue
+            try:
+                image = Path(history.previous_image_path).resolve()
+            except OSError:
+                continue
+            if not image.is_relative_to(root):
+                continue
+        slides.append(snapshot_slide(history.previous))
+    if not slides:
+        return None
+    return {"schema": 1, "partial": True, "slides": slides, "qa": None, "gates": {}, "stage": None}
+
+
+def _run_document(
+    project_dir: Path,
+    run: dict | None,
+    project: DeckProject | None,
+    *,
+    allow_history: bool = True,
+) -> tuple[dict | None, str, bool]:
+    """Return ``(snapshot_document, source, partial)`` for a render run."""
+    if run is None:
+        return None, "screenshots", False
+    run_id = str(run.get("run_id") or "")
+    directory = _render_run_directory(project_dir, run_id)
+    if (
+        run.get("is_current")
+        and project is not None and project.deck is not None
+        and project.render is not None and directory is not None
+        and Path(project.render.pptx_path).parent.resolve() == directory.resolve()
+    ):
+        snapshot = build_deck_snapshot(project, run_id=run_id, created_at=run.get("created_at"))
+        return snapshot, "live", False
+    if directory is not None:
+        snapshot = load_deck_snapshot(directory)
+        if snapshot is not None:
+            return snapshot, "snapshot", False
+        if allow_history:
+            history = _history_snapshot(project, directory)
+            if history is not None:
+                return history, "history", True
+    return None, "screenshots", False
+
+
+@app.get("/api/projects/{project_id}/timeline")
+async def project_timeline(project_id: str) -> dict:
+    """Audit timeline built from project state, render dirs, history and comments."""
+    project_dir = _project_dir(project_id)
+    project = None
+    try:
+        project = _project(project_id)
+    except HTTPException:
+        project = None
+    runs = _render_runs(project_dir, project)
+    try:
+        comments = list_comments(project_dir)
+    except CommentError:
+        comments = []
+    events = build_timeline(project_dir, project, runs=runs, comments=comments)
+    return {"project_id": project_id, "events": events, "count": len(events)}
+
+
+@app.get("/api/projects/{project_id}/diff")
+async def version_diff(
+    project_id: str,
+    from_run: str | None = None,
+    to_run: str | None = None,
+    slide_id: str | None = None,
+) -> dict:
+    """Semantic diff between two render versions, with history/screenshot fallback."""
+    project_dir = _project_dir(project_id)
+    project = None
+    try:
+        project = _project(project_id)
+    except HTTPException:
+        project = None
+    if slide_id is not None and not re.fullmatch(r"S\d{2}", slide_id):
+        raise HTTPException(404, "单页不存在")
+    runs = _render_runs(project_dir, project)
+    current = next((run for run in runs if run.get("is_current")), None) or (runs[0] if runs else None)
+    to_choice = to_run or (current["run_id"] if current else None)
+    to_meta = _run_by_id(runs, to_choice) if to_choice else None
+    if to_choice and to_meta is None and _render_run_directory(project_dir, to_choice) is None:
+        raise HTTPException(404, "版本不存在")
+
+    history_mode = from_run == "history"
+    from_meta = None
+    from_run_id = None
+    if not history_mode and from_run:
+        from_run_id = from_run
+        from_meta = _run_by_id(runs, from_run)
+        if from_meta is None and _render_run_directory(project_dir, from_run) is None:
+            raise HTTPException(404, "版本不存在")
+    elif not history_mode and from_run is None and to_meta is not None:
+        index = runs.index(to_meta)
+        if index + 1 < len(runs):
+            from_meta = runs[index + 1]
+            from_run_id = from_meta["run_id"]
+        else:
+            history_mode = True
+    elif not history_mode and from_run is None and to_meta is None:
+        history_mode = True
+
+    if from_meta is not None or from_run_id is not None:
+        from_info = from_meta or {"run_id": from_run_id, "is_current": False}
+        before_doc, before_source, before_partial = _run_document(project_dir, from_info, project)
+    elif history_mode:
+        before_doc = _history_snapshot(project, None, any_location=True)
+        if before_doc is not None:
+            before_source, before_partial = "history", True
+        else:
+            before_doc, before_source, before_partial = None, "screenshots", False
+    else:
+        before_doc, before_source, before_partial = None, "screenshots", False
+
+    if to_meta is not None or to_choice is not None:
+        to_info = to_meta or {"run_id": to_choice, "is_current": False}
+        after_doc, after_source, _ = _run_document(project_dir, to_info, project, allow_history=False)
+    else:
+        to_info = None
+        after_doc, after_source = None, "screenshots"
+
+    if after_doc is None and project is not None and project.deck is not None and to_choice is None:
+        after_doc = build_deck_snapshot(project, run_id=None)
+        after_source = "live"
+
+    diff = diff_snapshots(
+        before_doc,
+        after_doc,
+        slide_id=slide_id,
+        before_partial=before_partial,
+    )
+    screenshots = diff_screenshots(from_meta, to_meta)
+
+    notes: list[str] = []
+    if before_source == "history":
+        notes.append("旧版本没有语义快照，文本对比来自单页修改历史。")
+        notes.append("只有能找到修改前文本的页面参与对比，其余页面标为无法比较。")
+    elif before_source == "screenshots":
+        notes.append("旧版本缺少语义快照与修改历史，只能比较截图与分页信息。")
+    if after_source == "screenshots":
+        notes.append("目标版本没有语义快照，只能比较截图与分页信息。")
+    if not diff["available"]:
+        notes.append("缺少可比较的文本快照。")
+
+    return {
+        "project_id": project_id,
+        "from": {
+            "run_id": from_meta["run_id"] if from_meta else from_run_id,
+            "created_at": from_meta["created_at"] if from_meta else None,
+            "pages": from_meta["pages"] if from_meta else None,
+            "source": before_source,
+            "partial": before_partial,
+        },
+        "to": {
+            "run_id": to_meta["run_id"] if to_meta else (to_choice or None),
+            "created_at": to_meta["created_at"] if to_meta else (after_doc or {}).get("created_at"),
+            "pages": to_meta["pages"] if to_meta else None,
+            "source": after_source,
+        },
+        "available": diff["available"],
+        "partial": diff["partial"],
+        "slides": diff["slides"],
+        "summary": diff["summary"],
+        "qa": diff["qa"],
+        "approvals": diff["approvals"],
+        "screenshots": screenshots,
+        "notes": notes,
+    }
+
+
 @app.get("/api/projects/{project_id}")
 async def project_status(project_id: str) -> dict:
     project_dir = _project_dir(project_id)
@@ -1283,6 +1543,7 @@ async def project_status(project_id: str) -> dict:
     phase = _generation_phase(project, project_dir)
     qa = project.qa
     pptx_path = _pptx_path(project_dir, project)
+    pdf_path = _pdf_export_path(project_dir)
     export_approved = _export_approved(project, project_dir)
     export_status = gate_status(project, EXPORT_GATE)
     if export_status == ApprovalStatus.APPROVED and not export_approved:
@@ -1358,6 +1619,7 @@ async def project_status(project_id: str) -> dict:
             ),
             "screenshots": [page["screenshot_url"] for page in pages if page["screenshot_url"]],
             "pptx_url": f"/api/projects/{project_id}/download" if can_download else None,
+            "pdf_url": f"/api/projects/{project_id}/export/pdf" if pdf_path else None,
             "preview_url": (
                 f"/api/projects/{project_id}/preview"
                 if pptx_path and _preview_path(project_dir, pptx_path).is_file()
@@ -1505,6 +1767,111 @@ async def slide_review(project_id: str, slide_id: str) -> dict:
     }
 
 
+class CommentCreate(BaseModel):
+    slide_id: str = Field(pattern=r"^S\d{2}$")
+    text: str = Field(min_length=1, max_length=2000)
+    author: str = Field(default="", max_length=64)
+
+
+class CommentReply(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    author: str = Field(default="", max_length=64)
+
+
+class CommentResolve(BaseModel):
+    resolved: bool = True
+
+
+def _comment_author(request: Request, fallback: str = "") -> str:
+    """Authenticated user wins; single-user mode accepts the optional author."""
+    user = _require_user(request)
+    if user:
+        return user
+    if auth_enabled():
+        raise HTTPException(401, "请先登录")
+    return (fallback or "local").strip()[:64] or "local"
+
+
+@app.get("/api/projects/{project_id}/comments")
+async def project_comments(project_id: str, slide_id: str | None = None) -> dict:
+    project_dir = _project_dir(project_id)
+    if slide_id is not None and not re.fullmatch(r"S\d{2}", slide_id):
+        raise HTTPException(404, "单页不存在")
+    try:
+        comments = list_comments(project_dir, slide_id)
+    except CommentError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(409, "项目评论正在更新，请稍后重试。") from exc
+    return {"project_id": project_id, "comments": comments, "count": len(comments)}
+
+
+@app.post("/api/projects/{project_id}/comments", status_code=201)
+async def create_comment(project_id: str, body: CommentCreate, request: Request) -> dict:
+    project = _project(project_id)
+    _slide(project, body.slide_id)
+    author = _comment_author(request, body.author)
+    try:
+        comment = add_comment(_project_dir(project_id), body.slide_id, body.text, author)
+    except CommentError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(409, "项目评论正在更新，请稍后重试。") from exc
+    return {"project_id": project_id, "comment": comment}
+
+
+@app.post("/api/projects/{project_id}/comments/{comment_id}/replies", status_code=201)
+async def reply_comment(
+    project_id: str, comment_id: str, body: CommentReply, request: Request
+) -> dict:
+    _project_dir(project_id)
+    author = _comment_author(request, body.author)
+    try:
+        comment = add_reply(_project_dir(project_id), comment_id, body.text, author)
+    except CommentNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except CommentError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(409, "项目评论正在更新，请稍后重试。") from exc
+    return {"project_id": project_id, "comment": comment}
+
+
+@app.post("/api/projects/{project_id}/comments/{comment_id}/resolve")
+async def resolve_comment(
+    project_id: str,
+    comment_id: str,
+    request: Request,
+    body: CommentResolve | None = None,
+) -> dict:
+    _project_dir(project_id)
+    actor = _comment_author(request)
+    resolved = True if body is None else body.resolved
+    try:
+        comment = set_comment_resolved(_project_dir(project_id), comment_id, resolved, actor)
+    except CommentNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except CommentError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(409, "项目评论正在更新，请稍后重试。") from exc
+    return {"project_id": project_id, "comment": comment}
+
+
+@app.delete("/api/projects/{project_id}/comments/{comment_id}")
+async def remove_comment(project_id: str, comment_id: str) -> dict:
+    _project_dir(project_id)
+    try:
+        comment = delete_comment(_project_dir(project_id), comment_id)
+    except CommentNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except CommentError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(409, "项目评论正在更新，请稍后重试。") from exc
+    return {"project_id": project_id, "deleted": True, "comment": comment}
+
+
 @contextmanager
 def _rehearsal_context(project_id: str, slide_id: str):
     if not re.fullmatch(r"S\d{2}", slide_id):
@@ -1595,10 +1962,9 @@ def _vision_qa_job(project_id: str, request: "VisionQARequest", job_id: str) -> 
     merged = merge_findings(project.qa, findings)
     if warnings:
         merged = _with_revision_warnings(merged, warnings)
-    _save(
-        project_id,
-        project.model_copy(update={"qa": merged, "last_web_job_id": job_id}),
-    )
+    updated = project.model_copy(update={"qa": merged, "last_web_job_id": job_id})
+    _save(project_id, updated)
+    _record_snapshot(updated)
 
 
 def _table_edit_cells(project: DeckProject, slide: SlideSpec) -> list[dict]:
@@ -1769,7 +2135,8 @@ async def approve_outline(project_id: str, request: OutlineVersion | None = None
             raise HTTPException(409, "大纲已更新，请刷新并核对后再批准。")
         return approve_gate(current, OUTLINE_GATE, "web-user")
 
-    ProjectStore(_project_dir(project_id) / "project.json").update(apply)
+    updated = ProjectStore(_project_dir(project_id) / "project.json").update(apply)
+    _record_snapshot(updated)
     return {"ok": True, "gates": {"outline": "approved"}}
 
 
@@ -1810,8 +2177,62 @@ async def approve_export(project_id: str) -> dict:
         approved = approve_gate(current, EXPORT_GATE, "web-user")
         return approved.model_copy(update={"stage": ProjectStage.REVIEWED})
 
-    ProjectStore(project_dir / "project.json").update(apply)
+    updated = ProjectStore(project_dir / "project.json").update(apply)
+    _record_snapshot(updated)
     return {"ok": True, "gates": {"export": "approved"}}
+
+
+@app.post("/api/projects/{project_id}/export/pdf")
+def export_pdf(project_id: str, request: Request) -> dict:
+    """Export the current PPTX to PDF through the injectable PowerPoint service."""
+    with _project_lock(project_id):
+        project_dir = _project_dir(project_id)
+        if _job_active(app.state.jobs.get(project_id)):
+            raise HTTPException(409, "任务运行中，请等待结束后再导出 PDF")
+        project = _project(project_id)
+        pptx = _pptx_path(project_dir, project)
+        if pptx is None:
+            raise HTTPException(404, "PPTX 不存在")
+        output = project_dir / "exports" / f"{pptx.stem}.pdf"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            exported = Path(_build_pdf_exporter().export(pptx, output)).resolve()
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise HTTPException(503, f"PDF 导出不可用或失败：{exc}") from exc
+        exports_dir = (project_dir / "exports").resolve()
+        if not exported.is_file() or not exported.is_relative_to(exports_dir):
+            raise HTTPException(503, "PDF 导出失败：没有在项目导出目录生成 PDF")
+        exported_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        record = {
+            "exported_at": exported_at,
+            "file": exported.relative_to(project_dir.resolve()).as_posix(),
+            "filename": exported.name,
+            "source_pptx": pptx.name,
+            "bytes": exported.stat().st_size,
+            "exported_by": _require_user(request) or "local",
+        }
+        write_json_atomic(project_dir / "exports" / "pdf-export.json", record)
+    return {
+        "project_id": project_id,
+        "filename": record["filename"],
+        "exported_at": exported_at,
+        "bytes": record["bytes"],
+        "download_url": f"/api/projects/{project_id}/export/pdf",
+    }
+
+
+@app.get("/api/projects/{project_id}/export/pdf")
+def download_pdf(project_id: str) -> FileResponse:
+    project_dir = _project_dir(project_id)
+    path = _pdf_export_path(project_dir)
+    if path is None:
+        raise HTTPException(404, "还没有导出 PDF")
+    record = _pdf_export_record(project_dir) or {}
+    return FileResponse(
+        path,
+        filename=str(record.get("filename") or path.name),
+        media_type="application/pdf",
+    )
 
 
 @app.get("/api/projects/{project_id}/download")

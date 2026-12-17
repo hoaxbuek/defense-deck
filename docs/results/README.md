@@ -50,4 +50,6 @@
 
 当前 8/8 通过，覆盖双层表头、百分比、稀疏值、密集表和非结果页。详见 [chart-benchmark.md](chart-benchmark.md)。
 
+扩展的 `evals/table_benchmark.py` 另有 28 个整理用例（合并/多行表头、稀疏值、百分比、科学计数法、密集表、非结果页、图表类型和系列选择），当前 28/28 通过，并按 `decision`、`header_depth`、`chart_type`、`series`、`categories`、`values` 字段报告通过率；`--cache-dir` 可在真实缓存表格上做观察性统计。
+
 > 这是图表规划正确率，不是 PDF 表格 OCR 的字形准确率。

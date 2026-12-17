@@ -21,6 +21,7 @@ from ..features.slide_review.vision_qa import VisionQA, merge_findings
 from ..llm.chat import ChatClient
 from ..features.slide_review.revision import RevisionLoop, build_slide_reviser
 from ..features.outline.paper import LocalPaperExtractor
+from ..features.versioning.snapshots import now_iso, record_deck_snapshot, record_spec_snapshot
 from ..rendering.layouts import academic_layouts
 from ..domain.models import (
     ApprovalStatus,
@@ -30,6 +31,7 @@ from ..domain.models import (
     ProjectStage,
 )
 from ..rendering.qa import RenderQA
+from ..rendering.pdf_export import PowerPointPDFExporter
 from ..rendering.renderer import FixedTemplateRenderer
 from ..rendering.template import TemplateFillerRenderer
 from ..rendering.screenshots import PowerPointScreenshotExporter
@@ -134,6 +136,7 @@ def _has_actions(args) -> bool:
             args.qa,
             args.approve_outline,
             args.approve_export,
+            args.export_pdf,
         )
     )
 
@@ -169,6 +172,12 @@ def main() -> int:
     )
     parser.add_argument("--approve-outline", action="store_true", help="批准答辩大纲")
     parser.add_argument("--approve-export", action="store_true", help="QA 通过后批准导出")
+    parser.add_argument(
+        "--export-pdf",
+        action="store_true",
+        help="用 PowerPoint 把当前 PPTX 导出为 PDF（需要 Windows 和 PowerPoint）",
+    )
+    parser.add_argument("--pdf-out", type=Path, help="PDF 输出路径（配合 --export-pdf）")
     parser.add_argument("--approver", default="local-user", help="审批人")
     parser.add_argument("--audience", default="答辩委员会", help="答辩受众")
     parser.add_argument("--duration", type=int, default=900, help="目标时长（秒）")
@@ -216,6 +225,10 @@ def main() -> int:
         parser.error("--approve-export 需要 --qa 或已存在的 --project")
     if args.approve_export and args.render and not args.qa:
         parser.error("--approve-export 与 --render 一起使用时需要 --qa")
+    if args.pdf_out and not args.export_pdf:
+        parser.error("--pdf-out 需要同时使用 --export-pdf")
+    if args.export_pdf and not args.render and not args.project:
+        parser.error("--export-pdf 需要 --render 或已存在的 --project")
     if args.writer_workers < 1:
         parser.error("--writer-workers 至少为 1")
     if args.revision_rounds < 0 or args.revision_rounds > 3:
@@ -299,6 +312,8 @@ def main() -> int:
             paper=index.paper,
             output_language=language,
             stage=ProjectStage.OUTLINE_READY,
+            created_at=now_iso(),
+            outline_generated_at=now_iso(),
             evidence=index,
             outline=outline,
             approvals=default_gates(),
@@ -334,6 +349,8 @@ def main() -> int:
             paper=index.paper,
             output_language=language,
             stage=ProjectStage.OUTLINE_READY,
+            created_at=now_iso(),
+            outline_generated_at=now_iso(),
             evidence=index,
             outline=outline,
             approvals=default_gates(),
@@ -484,6 +501,7 @@ def main() -> int:
                         lambda revised: examiner.examine(revised, evidence)
                     ) if examiner and evidence else None,
                     evidence=evidence,
+                    on_render=record_spec_snapshot,
                 )
                 final_deck = outcome.deck
                 receipt = outcome.receipt
@@ -524,8 +542,22 @@ def main() -> int:
                     update={"stage": ProjectStage.REVIEWED}
                 )
             project.validate()
+            record_deck_snapshot(project)
             if store:
                 store.save(project)
+            if args.export_pdf:
+                pptx = Path(project.render.pptx_path)
+                try:
+                    pdf_path = PowerPointPDFExporter().export(
+                        pptx, args.pdf_out or pptx.with_suffix(".pdf")
+                    )
+                except Exception as exc:
+                    print(f"[PDF 导出失败] {exc}", file=sys.stderr)
+                    return 1
+                if args.json:
+                    print(f"PDF：{pdf_path}", file=sys.stderr)
+                else:
+                    print(f"PDF：{pdf_path}")
         except Exception as exc:
             print(f"[渲染失败] {exc}", file=sys.stderr)
             return 1
@@ -534,6 +566,21 @@ def main() -> int:
         else:
             _print_deck(project, receipt, qa)
         return 0
+
+    if args.export_pdf:
+        if project.render is None or not Path(project.render.pptx_path).is_file():
+            print("[PDF 导出失败] 需要先渲染成稿。", file=sys.stderr)
+            return 2
+        pptx = Path(project.render.pptx_path)
+        try:
+            pdf_path = PowerPointPDFExporter().export(pptx, args.pdf_out or pptx.with_suffix(".pdf"))
+        except Exception as exc:
+            print(f"[PDF 导出失败] {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(f"PDF：{pdf_path}", file=sys.stderr)
+        else:
+            print(f"PDF：{pdf_path}")
 
     if args.approve_export:
         if project.qa is None or not project.qa.passed:
