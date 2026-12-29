@@ -67,16 +67,17 @@ def test_presenter_returns_notes_durations_and_screenshots(client):
     assert data["language"] == "zh"
     assert data["target_duration_seconds"] == 900
     assert data["total_duration_seconds"] == 900
-    assert [page["slide_id"] for page in data["pages"]] == ["S01", "S02", "S03"]
-    assert [page["number"] for page in data["pages"]] == [1, 2, 3]
-    assert [page["duration_seconds"] for page in data["pages"]] == [180, 360, 360]
-    assert data["pages"][0]["notes"] == "先说明问题，再引出为什么需要多 Agent。"
+    assert [page["slide_id"] for page in data["pages"]] == ["S00", "S01", "S02", "S03"]
+    assert [page["number"] for page in data["pages"]] == [1, 2, 3, 4]
+    assert [page["duration_seconds"] for page in data["pages"]] == [None, 180, 360, 360]
+    assert data["pages"][0]["notes"] == ""
+    assert data["pages"][1]["notes"] == "先说明问题，再引出为什么需要多 Agent。"
     assert all(page["screenshot_url"] for page in data["pages"])
     assert data["pages"][0]["screenshot_url"].startswith(
         f"/api/projects/{PROJECT_ID}/screenshots/0"
     )
-    assert data["pages"][1]["question_count"] == 1
-    assert data["pages"][0]["question_count"] == 0
+    assert data["pages"][2]["question_count"] == 1
+    assert data["pages"][1]["question_count"] == 0
 
 
 def test_presenter_repeats_notes_for_continuation_pages(client):

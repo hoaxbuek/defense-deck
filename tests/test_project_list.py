@@ -177,3 +177,24 @@ def test_job_manager_forget_only_removes_finished_jobs(tmp_path):
     assert manager.forget("aaaaaaaaaaa1") is True
     assert manager.get("aaaaaaaaaaa1") is None
     assert manager.forget("aaaaaaaaaaa1") is True
+
+
+def test_list_projects_only_loads_the_newest_states(client, monkeypatch):
+    _make_project(IDS[0], age_seconds=3600, title="最旧")
+    _make_project(IDS[1], age_seconds=60, title="中间")
+    _make_project(IDS[2], age_seconds=0, title="最新")
+
+    loaded: list[str] = []
+    real_load = ProjectStore.load
+
+    def counting_load(self):
+        loaded.append(self.path.parent.name)
+        return real_load(self)
+
+    monkeypatch.setattr(ProjectStore, "load", counting_load)
+
+    data = client.get("/api/projects?limit=1").json()
+
+    assert data["total"] == 3
+    assert [item["title"] for item in data["projects"]] == ["最新"]
+    assert loaded == [IDS[2]]

@@ -21,7 +21,7 @@ BOB_HASH = auth.hash_password("bob-pass", iterations=1000)
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
-    monkeypatch.setattr(web.app.state, "signer", None)
+    monkeypatch.setattr(web.app.state, "signer", None, raising=False)
     with TestClient(web.app) as http:
         yield http
 

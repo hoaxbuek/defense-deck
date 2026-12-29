@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from paperstage.app import web
-from paperstage.domain.models import RenderReceipt, SlideReceipt
+from paperstage.domain.models import RenderReceipt, SlideReceipt, SlideReviewHistory
 from paperstage.fixtures.demo import build_demo_project
 from paperstage.rendering.renderer import record_render_pages
 from paperstage.workflow.store import ProjectStore
@@ -189,3 +189,88 @@ def test_missing_screenshot_directory(client):
 
 def test_unknown_project(client):
     assert client.get("/api/projects/ffffffffffff/renders").status_code == 404
+
+
+def _age(directory, seconds: float) -> None:
+    import os
+    import time
+
+    stamp = time.time() - seconds
+    os.utime(directory, (stamp, stamp))
+
+
+def _batches() -> list[str]:
+    base = _project_dir() / "renders"
+    return sorted(item.name for item in base.iterdir() if item.is_dir())
+
+
+def test_prune_keeps_newest_batches_and_drops_older(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
+    monkeypatch.setenv("PAPERSTAGE_KEEP_RENDERS", "2")
+    _project_dir().mkdir(parents=True, exist_ok=True)
+    runs = []
+    for index in range(4):
+        run_id = _make_run(pages=1)
+        _age(_project_dir() / "renders" / run_id, 100 * (4 - index))
+        runs.append(run_id)
+    _save_project(runs[-1], pages=1)
+
+    removed = web.prune_render_runs(_project_dir(), web._project(PROJECT_ID))
+
+    # 删除顺序是从新到旧，所以先删 runs[1] 再删 runs[0]
+    assert removed == [runs[1], runs[0]]
+    assert _batches() == sorted(runs[2:])
+
+
+def test_prune_never_drops_current_or_history_batches(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
+    monkeypatch.setenv("PAPERSTAGE_KEEP_RENDERS", "1")
+    _project_dir().mkdir(parents=True, exist_ok=True)
+    current = _make_run(pages=1)
+    history = _make_run(pages=1)
+    stale = _make_run(pages=1)
+    _age(_project_dir() / "renders" / current, 500)
+    _age(_project_dir() / "renders" / history, 400)
+    _age(_project_dir() / "renders" / stale, 900)
+    _save_project(current, pages=1)
+    project = web._project(PROJECT_ID)
+    project.slide_review_history = {
+        "S01": SlideReviewHistory(
+            previous=project.require_deck().slides[0],
+            previous_image_path=str(
+                _project_dir() / "renders" / history / "screenshots" / "slide-01.png"
+            ),
+        )
+    }
+
+    removed = web.prune_render_runs(_project_dir(), project)
+
+    assert removed == [stale]
+    assert set(_batches()) == {current, history}
+
+
+def test_prune_disabled_when_keep_is_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
+    monkeypatch.setenv("PAPERSTAGE_KEEP_RENDERS", "0")
+    _project_dir().mkdir(parents=True, exist_ok=True)
+    for _ in range(3):
+        _make_run(pages=1)
+
+    assert web.prune_render_runs(_project_dir(), None) == []
+    assert len(_batches()) == 3
+
+
+def test_prune_removes_revision_rounds_with_their_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
+    monkeypatch.setenv("PAPERSTAGE_KEEP_RENDERS", "1")
+    _project_dir().mkdir(parents=True, exist_ok=True)
+    keep = _make_run(pages=1)
+    old = _make_run(pages=1)
+    (_project_dir() / "renders" / old / "round-01").mkdir()
+    _age(_project_dir() / "renders" / old, 500)
+    _save_project(keep, pages=1)
+
+    web.prune_render_runs(_project_dir(), web._project(PROJECT_ID))
+
+    assert _batches() == [keep]
+    assert not (_project_dir() / "renders" / old).exists()

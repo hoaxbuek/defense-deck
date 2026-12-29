@@ -18,7 +18,7 @@ PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presen
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
-    monkeypatch.setattr(web.app.state, "signer", None)
+    monkeypatch.setattr(web.app.state, "signer", None, raising=False)
     monkeypatch.delenv("PAPERSTAGE_TEMPLATES_DIR", raising=False)
     with TestClient(web.app) as http:
         yield http

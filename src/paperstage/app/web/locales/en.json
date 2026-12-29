@@ -465,7 +465,10 @@
     "rehearsal.dictate_failed": "Dictation stopped ({error}); type your answer instead.",
     "rehearsal.voice_speak_unsupported": "This browser cannot read questions aloud; answer from the text.",
     "rehearsal.voice_dictate_unsupported": "This browser cannot dictate answers; type your answer instead.",
-    "rehearsal.voice_both_unsupported": "This browser does not support read-aloud or dictation; type your answer instead."
+    "rehearsal.voice_both_unsupported": "This browser does not support read-aloud or dictation; type your answer instead.",
+    "job_status.cancelled": "Cancelled",
+    "job.confirm_cancel": "Cancel the running job? Finished stages are kept and you can resume later.",
+    "job.cancelled": "Job cancelled."
   },
   "static": {
     "PaperStage · 论文答辩工作台": "PaperStage · Defense deck workbench",
@@ -505,6 +508,18 @@
     "Writer 模式": "Writer mode",
     "专业分工": "Specialist",
     "统一 Writer": "Unified writer",
+    "内容风格": "Content style",
+    "学术答辩": "Academic defense",
+    "路演精简": "Pitch",
+    "组会评审": "Group review",
+    "配色主题": "Color theme",
+    "学院蓝": "Academic blue",
+    "深海军蓝": "Navy",
+    "深红": "Crimson",
+    "森绿": "Forest",
+    "石板灰": "Slate",
+    "侧重点补充": "Focus notes",
+    "选填：如重点讲消融实验与延迟开销": "Optional: e.g. emphasize ablations and latency trade-offs",
     "并行 Writer": "Parallel writers",
     "自动修订轮数": "Auto revision rounds",
     "关闭": "Off",
@@ -544,6 +559,7 @@
     "答辩成稿": "Defense deck",
     "重试渲染": "Retry render",
     "批准最终导出": "Approve final export",
+    "证据审计": "Claim audit",
     "下载可编辑 PPTX": "Download editable PPTX",
     "演讲模式": "Presenter mode",
     "讲稿手册": "Speaker handout",
@@ -589,6 +605,7 @@
     "退出登录": "Sign out",
     "审计/版本": "Audit & versions",
     "导出 PDF": "Export PDF",
-    "下载 PDF": "Download PDF"
+    "下载 PDF": "Download PDF",
+    "取消任务": "Cancel job"
   }
 }

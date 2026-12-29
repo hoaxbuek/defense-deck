@@ -81,10 +81,10 @@ def test_gone_event_when_state_disappears_mid_stream(client, monkeypatch):
     real = web.project_status
     state = {"first": True}
 
-    async def flaky(project_id: str) -> dict:
+    def flaky(project_id: str) -> dict:
         if state["first"]:
             state["first"] = False
-            return await real(project_id)
+            return real(project_id)
         from fastapi import HTTPException
 
         raise HTTPException(404, "项目状态尚未生成")
@@ -121,3 +121,25 @@ def test_fingerprint_ignores_noise_but_tracks_jobs():
 
     resaved = {**base, "updated_ts": 2.0}
     assert web._status_fingerprint(base) != web._status_fingerprint(resaved)
+
+
+def test_stream_slots_are_released_after_each_stream(client):
+    _save_demo()
+    before = web._sse_streams
+
+    for _ in range(web.MAX_SSE_STREAMS):
+        assert "event: status" in _events(client, "once=1&interval=0.2")
+
+    assert web._sse_streams == before
+
+
+def test_too_many_concurrent_streams_are_rejected(client, monkeypatch):
+    _save_demo()
+    monkeypatch.setattr(web, "MAX_SSE_STREAMS", 1)
+    web._acquire_stream()
+    try:
+        response = client.get(f"/api/projects/{PROJECT_ID}/events?once=1&interval=0.2")
+        assert response.status_code == 429
+        assert "状态流过多" in response.json()["detail"]
+    finally:
+        web._release_stream()

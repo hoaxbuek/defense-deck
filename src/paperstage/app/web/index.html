@@ -134,6 +134,28 @@
                 <option value="">不使用模板（内置版式）</option>
               </select>
             </label>
+            <label class="field">
+              <span class="field-label">内容风格</span>
+              <select id="stylePreset" name="stylePreset">
+                <option value="academic" selected>学术答辩</option>
+                <option value="pitch">路演精简</option>
+                <option value="review">组会评审</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">配色主题</span>
+              <select id="themePreset" name="themePreset">
+                <option value="academic" selected>学院蓝</option>
+                <option value="navy">深海军蓝</option>
+                <option value="crimson">深红</option>
+                <option value="forest">森绿</option>
+                <option value="slate">石板灰</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">侧重点补充</span>
+              <input id="focusPrompt" name="focusPrompt" type="text" maxlength="600" autocomplete="off" placeholder="选填：如重点讲消融实验与延迟开销">
+            </label>
 
             <fieldset class="field field-toggles">
               <legend class="field-label">附加能力</legend>
@@ -276,6 +298,7 @@
 
           <div class="delivery" id="deliveryRow">
             <button class="btn btn-primary" id="retryRenderButton" type="button" hidden>重试渲染</button>
+            <button class="btn" id="claimAuditButton" type="button" hidden>证据审计</button>
             <button class="btn btn-primary" id="approveExportButton" type="button" hidden>批准最终导出</button>
             <a class="btn btn-primary" id="downloadButton" href="#" hidden>下载可编辑 PPTX</a>
             <button class="btn" id="presenterButton" type="button" hidden>演讲模式</button>
@@ -355,6 +378,7 @@
         <ol class="job-steps" id="jobSteps"></ol>
         <p class="job-message" id="jobMessage"></p>
         <p class="field-error" id="jobError" hidden></p>
+        <button class="btn btn-quiet" id="cancelJobButton" type="button" hidden>取消任务</button>
         <details id="jobMetrics" hidden><summary>运行统计</summary><ul id="jobMetricsList"></ul></details>
       </section>
 

@@ -51,7 +51,7 @@ def _template_bytes(count: int = 3, *, tokens: bool = True, layout_name: str = "
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
-    monkeypatch.setattr(web.app.state, "signer", None)
+    monkeypatch.setattr(web.app.state, "signer", None, raising=False)
     monkeypatch.delenv("PAPERSTAGE_TEMPLATES_DIR", raising=False)
     monkeypatch.delenv("PAPERSTAGE_TEMPLATE", raising=False)
     with TestClient(web.app) as http:
@@ -204,6 +204,12 @@ class TestTemplateLibraryApi:
         options = json.loads((tmp_path / project_id / "options.json").read_text(encoding="utf-8"))
         assert options["template_id"] == template_id
         assert options["template_name"] == "alice.pptx"
+        for _ in range(100):
+            status = client.get(f"/api/projects/{project_id}").json()["job"]["status"]
+            if status in {"completed", "failed"}:
+                break
+            time.sleep(0.02)
+        assert status == "completed"
         assert client.put(
             f"/api/projects/{project_id}/template", json={"template_id": template_id}
         ).status_code in {200, 202}

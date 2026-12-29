@@ -465,6 +465,9 @@
     "rehearsal.dictate_failed": "听写无法继续（{error}），可直接输入文字。",
     "rehearsal.voice_speak_unsupported": "当前浏览器不支持语音朗读，可直接看题目作答。",
     "rehearsal.voice_dictate_unsupported": "当前浏览器不支持语音输入，请直接打字回答。",
-    "rehearsal.voice_both_unsupported": "当前浏览器不支持语音朗读和听写，请直接输入文字作答。"
+    "rehearsal.voice_both_unsupported": "当前浏览器不支持语音朗读和听写，请直接输入文字作答。",
+    "job_status.cancelled": "已取消",
+    "job.confirm_cancel": "取消正在执行的任务？已完成的阶段会保留，之后可以继续生成。",
+    "job.cancelled": "任务已取消。"
   }
 }

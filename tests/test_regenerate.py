@@ -229,5 +229,5 @@ def test_regenerate_output_is_editable_pptx(client):
     saved = web._project(project_id)
     presentation = Presentation(saved.render.pptx_path)
     assert len(presentation.slides) >= 3
-    notes = presentation.slides[0].notes_slide.notes_text_frame.text
+    notes = presentation.slides[1].notes_slide.notes_text_frame.text
     assert notes.strip()

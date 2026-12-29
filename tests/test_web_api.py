@@ -27,6 +27,11 @@ from paperstage.workflow.approvals import EXPORT_GATE, OUTLINE_GATE, approve_gat
 from paperstage.workflow.jobs import JobManager
 
 
+def _page_index(receipt, slide_id: str) -> int:
+    """封面页固定插在第 0 页，Deck 单页要按 slide_id 定位渲染页序。"""
+    return next(index for index, page in enumerate(receipt.slides) if page.slide_id == slide_id)
+
+
 def _wait_for_job(client, url, timeout=8):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -306,7 +311,7 @@ def test_pending_outline_switches_language_and_reuses_evidence(client, monkeypat
     deck_status = _wait_for_job(client, url)
     assert deck_status["job"]["status"] == "completed", deck_status["job"]
     assert deck_status["qa"]["passed"], deck_status["qa"]
-    client.post(f"{url}/approve-export").raise_for_status()
+    client.post(f"{url}/approve-export", json={"acknowledge_unverified": True}).raise_for_status()
     presentation = Presentation(BytesIO(client.get(f"{url}/download").raise_for_status().content))
     assert presentation.core_properties.language == target
     for slide in presentation.slides:
@@ -361,7 +366,7 @@ def test_cross_language_switch_asks_for_explicit_online_use_in_offline_project(c
             }) for index, slide in enumerate(project.require_outline().slides, start=1)]
             return project.require_outline().model_copy(update={"slides": slides, "audience": audience})
 
-    def build(*, offline, language):
+    def build(*, offline, language, style="academic", focus_prompt=None):
         assert not offline and language == "en"
         return EnglishDirector()
 
@@ -440,7 +445,7 @@ def test_english_paper_exports_english_slides_and_notes(monkeypatch, client, suf
     assert generated["qa"]["passed"], generated["qa"]
     if powerpoint:
         assert len(generated["screenshots"]) == len(generated["pages"])
-    client.post(f"{url}/approve-export").raise_for_status()
+    client.post(f"{url}/approve-export", json={"acknowledge_unverified": True}).raise_for_status()
     presentation = Presentation(BytesIO(client.get(f"{url}/download").raise_for_status().content))
     assert presentation.core_properties.language == "en"
     for slide in presentation.slides:
@@ -534,7 +539,7 @@ def test_upload_to_approved_editable_pptx(monkeypatch, client, dense):
     reviewed = client.get(f"{url}/slides/{result['slide_id']}").raise_for_status().json()
     assert any(source["table_rows"] == rows for source in reviewed["evidence"])
     assert client.get(f"{url}/download").status_code == 403
-    client.post(f"{url}/approve-export").raise_for_status()
+    client.post(f"{url}/approve-export", json={"acknowledge_unverified": True}).raise_for_status()
     output = client.get(f"{url}/download").raise_for_status()
     presentation = Presentation(BytesIO(output.content))
     assert len(presentation.slides) == len(generated["pages"])
@@ -696,7 +701,7 @@ def test_web_outline_and_approval(tmp_path, monkeypatch, client) -> None:
     assert source["table_rows"][2][1] == "92"
     project = web._project(project_id)
     presentation = Presentation(project.render.pptx_path)
-    index = next(i for i, slide in enumerate(project.deck.slides) if slide.slide_id == slide_id)
+    index = _page_index(project.render, slide_id)
     chart = next(shape.chart for shape in presentation.slides[index].shapes if shape.has_chart)
     assert tuple(chart.series[0].values) == (90, 92)
 
@@ -780,7 +785,7 @@ def test_generation_resumes_each_saved_stage_after_restart(tmp_path, monkeypatch
             assert calls == {"write": 1, **dict.fromkeys(phases[:index], 2), failure: 1}
             assert state["pptx_url"] is None
             expected = 200 if failure == "preview" else 409
-            assert client.post(f"{url}/approve-export").status_code == expected
+            assert client.post(f"{url}/approve-export", json={"acknowledge_unverified": True}).status_code == expected
 
     saved_pptx = web._project(project_id).require_render().pptx_path
     failure = None
@@ -962,7 +967,7 @@ def test_download_requires_approval_for_each_render(tmp_path, monkeypatch, clien
     assert client.get(url).json()["resume_phase"] == "rerender"
     assert client.post(f"{url}/approve-export").status_code == 409
     Image.new("RGB", (20, 20)).save(Path(project.render.slides[2].image_path))
-    assert client.post(f"{url}/approve-export").status_code == 200
+    assert client.post(f"{url}/approve-export", json={"acknowledge_unverified": True}).status_code == 200
     download_url = client.get(url).json()["pptx_url"]
     assert download_url == f"{url}/download"
     assert client.get(download_url).status_code == 200
@@ -1000,7 +1005,7 @@ def test_download_requires_approval_for_each_render(tmp_path, monkeypatch, clien
     assert rendered["preview_url"] is None
     assert web._project(project_id).render.pptx_path != original_path
     assert client.get(download_url).status_code == 403
-    assert client.post(f"{url}/approve-export").status_code == 200
+    assert client.post(f"{url}/approve-export", json={"acknowledge_unverified": True}).status_code == 200
     assert client.get(download_url).status_code == 200
     assert web._project(project_id).require_approval(EXPORT_GATE).decided_by == "web-user"
 
@@ -1054,7 +1059,8 @@ def test_slide_review_edits_one_page_and_rechecks_export(tmp_path, monkeypatch, 
     assert saved.deck.slides[2] == project.deck.slides[2]
     assert saved.render.pptx_path != project.render.pptx_path
     presentation = Presentation(saved.render.pptx_path)
-    assert edit["speaker_notes"] in presentation.slides[1].notes_slide.notes_text_frame.text
+    index = _page_index(saved.render, "S02")
+    assert edit["speaker_notes"] in presentation.slides[index].notes_slide.notes_text_frame.text
 
 
 def test_table_overflow_can_be_repaired_from_slide_review(tmp_path, monkeypatch, client):
@@ -1120,9 +1126,9 @@ def test_table_overflow_can_be_repaired_from_slide_review(tmp_path, monkeypatch,
     saved = web._project(project_id)
     assert saved.require_deck().slides[-1].visual.table_rows[1][1] == corrected
     assert saved.slide_review_history[slide.slide_id].previous.visual.table_rows[1][1] == long_note
-    client.post(f"{url}/approve-export").raise_for_status()
+    client.post(f"{url}/approve-export", json={"acknowledge_unverified": True}).raise_for_status()
     pptx = Presentation(BytesIO(client.get(f"{url}/download").raise_for_status().content))
-    table = next(shape.table for shape in pptx.slides[2].shapes if shape.has_table)
+    table = next(shape.table for shape in pptx.slides[_page_index(saved.render, slide.slide_id)].shapes if shape.has_table)
     assert table.cell(1, 1).text == corrected
 
 
@@ -1192,6 +1198,7 @@ def test_retry_render_after_failure_preserves_slide_edit(tmp_path, monkeypatch, 
     assert done["job"]["status"] == "completed", done["job"]
     assert done["resume_phase"] is None and done["qa"]["passed"]
     assert client.get(page_url).json()["slide"]["speaker_notes"] == edit["speaker_notes"]
-    client.post(f"{url}/approve-export").raise_for_status()
+    client.post(f"{url}/approve-export", json={"acknowledge_unverified": True}).raise_for_status()
     deck = Presentation(BytesIO(client.get(f"{url}/download").raise_for_status().content))
-    assert edit["speaker_notes"] in deck.slides[1].notes_slide.notes_text_frame.text
+    index = _page_index(web._project(project_id).render, "S02")
+    assert edit["speaker_notes"] in deck.slides[index].notes_slide.notes_text_frame.text

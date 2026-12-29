@@ -243,6 +243,7 @@
       running: t("job_status.running"),
       completed: t("job_status.completed"),
       failed: t("job_status.failed"),
+      cancelled: t("job_status.cancelled"),
     };
     JOB_STEPS = {
       outline_language: [["outline", t("step.outline")]],
@@ -573,6 +574,7 @@
 
   const exportGate = $("exportGate");
   const deckNote = $("deckNote");
+  const claimAuditButton = $("claimAuditButton");
   const approveExportButton = $("approveExportButton");
   const retryRenderButton = $("retryRenderButton");
   const downloadButton = $("downloadButton");
@@ -621,6 +623,7 @@
   const jobSteps = $("jobSteps");
   const jobMessage = $("jobMessage");
   const jobError = $("jobError");
+  const cancelJobButton = $("cancelJobButton");
 
   const overviewPanel = $("overviewPanel");
   const inspectorMetrics = $("inspectorMetrics");
@@ -1188,10 +1191,12 @@
   function renderJob(job) {
     if (!job) {
       jobCard.hidden = true;
+      cancelJobButton.hidden = true;
       jobSteps.replaceChildren();
       return;
     }
     jobCard.hidden = false;
+    cancelJobButton.hidden = !(job.status === "queued" || job.status === "running");
     const running = job.status === "queued" || job.status === "running";
     const failed = job.status === "failed";
     const completed = job.status === "completed";
@@ -1540,6 +1545,7 @@
 
   function loadRehearsalSummary(key) {
     state.rehearsalKey = key;
+    if (!state.projectId) return;
     fetch(`/api/projects/${state.projectId}/rehearsal-summary`, { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((summary) => {
@@ -1611,6 +1617,8 @@
     const retryPreview = data.resume_phase === "preview" && data.job?.status === "failed";
     retryRenderButton.hidden = !(retryRender || retryPreview) || active;
     setText(retryRenderButton, retryPreview ? t("deck.retry_preview") : t("outline.retry_render"));
+    claimAuditButton.hidden = !data.has_deck || active;
+    claimAuditButton.disabled = active || !data.has_deck;
     approveExportButton.hidden = Boolean(draftInProgress) || !(qa && qa.passed && !exportApproved);
     downloadButton.hidden = !data.pptx_url;
     downloadButton.href = data.pptx_url || "#";
@@ -1693,7 +1701,7 @@
             <span class="num">${pad2(slide.number)}</span>
           </figcaption>
           <div class="gallery-actions">
-            <button type="button" data-review="${slide.slide_id}" data-part="${slide.part || 1}">${t("deck.review_page")}</button>
+            ${slide.cover ? "" : `<button type="button" data-review="${slide.slide_id}" data-part="${slide.part || 1}">${t("deck.review_page")}</button>`}
           </div>
         </figure>
       `)
@@ -2275,7 +2283,7 @@
       const response = await fetch(`/api/projects/${state.projectId}/vision-qa`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ max_slides: 8 }),
+        body: JSON.stringify({}),
       });
       if (!response.ok) throw new Error(await readError(response));
       const result = await response.json();
@@ -3963,6 +3971,9 @@
     body.append("audience", $("audience").value.trim() || t("audience.default"));
     body.append("duration_seconds", $("duration").value);
     body.append("writer_mode", writerMode.value);
+    body.append("style", $("stylePreset").value);
+    body.append("theme", $("themePreset").value);
+    body.append("focus_prompt", $("focusPrompt").value.trim());
     body.append("writer_workers", $("workers").value);
     body.append("table_ocr", String(tableOcr.checked));
     body.append("generate_images", String(generateImages.checked));
@@ -4074,13 +4085,64 @@
   generateButton.addEventListener("click", generateDeck);
   retryRenderButton.addEventListener("click", generateDeck);
 
+  claimAuditButton.addEventListener("click", async () => {
+    if (!state.projectId || claimAuditButton.disabled) return;
+    beginAction();
+    try {
+      const response = await fetch(`/api/projects/${state.projectId}/claim-audit`, { method: "POST" });
+      if (!response.ok) throw new Error(await readError(response));
+      const audit = await response.json();
+      const counts = audit.summary.counts;
+      showNotice(
+        `证据审计完成：共 ${audit.summary.total_claims} 条，支持 ${counts.supported}、部分支持 ${counts.partial}、` +
+        `不支持 ${counts.unsupported + counts.contradicted}、待核验 ${counts.unverified}。` +
+        (audit.summary.complete ? "" : " 非数值语义未完全核验，结论仅供参考。")
+      );
+      await fetchProject();
+    } catch (error) {
+      state.fetchError = error.message;
+      errorPanel.hidden = false;
+      globalError.textContent = error.message;
+      setBusy(false);
+    }
+  });
+
+  cancelJobButton.addEventListener("click", async () => {
+    if (!state.projectId || cancelJobButton.disabled) return;
+    if (!window.confirm(t("job.confirm_cancel"))) return;
+    cancelJobButton.disabled = true;
+    try {
+      const response = await fetch(`/api/projects/${state.projectId}/cancel`, { method: "POST" });
+      if (!response.ok) throw new Error(await readError(response));
+      showNotice(t("job.cancelled"));
+      await fetchProject();
+    } catch (error) {
+      state.fetchError = error.message;
+      errorPanel.hidden = false;
+      globalError.textContent = error.message;
+    } finally {
+      cancelJobButton.disabled = false;
+    }
+  });
+
   approveExportButton.addEventListener("click", async () => {
     if (!state.projectId) return;
     beginAction();
     try {
-      const response = await fetch(`/api/projects/${state.projectId}/approve-export`, {
-        method: "POST",
-      });
+      const url = `/api/projects/${state.projectId}/approve-export`;
+      let response = await fetch(url, { method: "POST" });
+      if (response.status === 428) {
+        const detail = await readError(response);
+        if (!window.confirm(detail)) {
+          setBusy(false);
+          return;
+        }
+        response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ acknowledge_unverified: true }),
+        });
+      }
       if (!response.ok) throw new Error(await readError(response));
       await fetchProject();
     } catch (error) {

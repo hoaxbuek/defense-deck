@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
+from ..llm.env import safe_load_dotenv as load_dotenv
 
 from ..workflow.approvals import (
     EXPORT_GATE,
@@ -18,7 +18,9 @@ from ..features.outline.director import build_director
 from ..language import normalize
 from ..features.slide_review.examiner import build_examiner
 from ..features.slide_review.vision_qa import VisionQA, merge_findings
+from ..features.slide_review.claims import audit_deck, merge_claim_audit
 from ..llm.chat import ChatClient
+from ..features.slide_review.quality import build_slide_judge
 from ..features.slide_review.revision import RevisionLoop, build_slide_reviser
 from ..features.outline.paper import LocalPaperExtractor
 from ..features.versioning.snapshots import now_iso, record_deck_snapshot, record_spec_snapshot
@@ -29,7 +31,9 @@ from ..domain.models import (
     DeckSpec,
     DesignTokens,
     ProjectStage,
+    THEME_PRESETS,
 )
+from ..features.presets import STYLE_PRESETS
 from ..rendering.qa import RenderQA
 from ..rendering.pdf_export import PowerPointPDFExporter
 from ..rendering.renderer import FixedTemplateRenderer
@@ -42,6 +46,7 @@ from ..rendering.template_library import (
 from ..rendering.screenshots import PowerPointScreenshotExporter
 from ..workflow.store import ProjectStore
 from ..features.writing.table_reader import TableReader, transcribe_tables
+from ..features.writing.image_generator import build_image_generator
 from ..features.writing.slide_writer import build_slide_writer, writing_slides
 
 
@@ -130,6 +135,44 @@ def _asset_dir_for(paper: Path) -> Path:
     return Path("var") / "assets" / paper.stem
 
 
+def _audit_claims(project: DeckProject, *, offline: bool) -> DeckProject:
+    """与网页一致的证据审计：配置了模型就做语义核验，否则只做数值核查。"""
+    if project.deck is None:
+        return project
+    configured = bool(os.getenv("LLM_API_KEY") and os.getenv("LLM_MODEL"))
+    complete = None if offline or not configured else ChatClient().complete
+    report = audit_deck(
+        project.require_deck(),
+        project.require_evidence(),
+        complete=complete,
+        strict=os.getenv("PAPERSTAGE_CLAIM_STRICT", "").strip().lower()
+        in {"1", "true", "yes", "on"},
+    )
+    return merge_claim_audit(project, report)
+
+
+def _unverified_claims(project: DeckProject) -> int:
+    report = project.claim_audit
+    if report is None:
+        return 0
+    return sum(1 for item in report.claims if item.verdict == "unverified")
+
+
+def _export_approval_blocker(project: DeckProject, acknowledge: bool) -> str | None:
+    count = _unverified_claims(project)
+    if not count or acknowledge:
+        return None
+    return (
+        f"有 {count} 条论断只做了数值核查、未做语义核验。"
+        "请配置模型重跑证据审计，或确认已人工核对后加 --acknowledge-unverified。"
+    )
+
+
+def _export_approval_note(project: DeckProject) -> str:
+    count = _unverified_claims(project)
+    return f"已人工确认 {count} 条论断未做语义核验" if count else ""
+
+
 def _has_actions(args) -> bool:
     return any(
         (
@@ -182,6 +225,11 @@ def main() -> int:
     parser.add_argument("--approve-outline", action="store_true", help="批准答辩大纲")
     parser.add_argument("--approve-export", action="store_true", help="QA 通过后批准导出")
     parser.add_argument(
+        "--acknowledge-unverified",
+        action="store_true",
+        help="确认已人工核对未做语义核验的论断（配合 --approve-export）",
+    )
+    parser.add_argument(
         "--export-pdf",
         action="store_true",
         help="用 PowerPoint 把当前 PPTX 导出为 PDF（需要 Windows 和 PowerPoint）",
@@ -212,6 +260,23 @@ def main() -> int:
         type=int,
         default=0,
         help="QA/Examiner 触发的最多修订轮数；0 表示关闭",
+    )
+    parser.add_argument(
+        "--focus-prompt",
+        default=None,
+        help="附加的答辩侧重点提示词（透传给大纲与逐页撰写阶段）",
+    )
+    parser.add_argument(
+        "--theme",
+        choices=sorted(THEME_PRESETS),
+        default="academic",
+        help="PPT 配色主题（academic/navy/crimson/forest/slate）",
+    )
+    parser.add_argument(
+        "--style",
+        choices=sorted(STYLE_PRESETS),
+        default="academic",
+        help="内容表达风格（academic 学术答辩 / pitch 路演精简 / review 组会评审）",
     )
     parser.add_argument("--offline", action="store_true", help="强制使用离线 Director/SlideWriter")
     args = parser.parse_args()
@@ -244,6 +309,8 @@ def main() -> int:
         parser.error("--approve-export 需要 --qa 或已存在的 --project")
     if args.approve_export and args.render and not args.qa:
         parser.error("--approve-export 与 --render 一起使用时需要 --qa")
+    if args.acknowledge_unverified and not args.approve_export:
+        parser.error("--acknowledge-unverified 需要同时使用 --approve-export")
     if args.pdf_out and not args.export_pdf:
         parser.error("--pdf-out 需要同时使用 --export-pdf")
     if args.export_pdf and not args.render and not args.project:
@@ -321,7 +388,12 @@ def main() -> int:
             return 0
         try:
             language = normalize(index.paper.language)
-            director = build_director(offline=args.offline, language=language)
+            director = build_director(
+                offline=args.offline,
+                language=language,
+                style=args.style,
+                focus_prompt=args.focus_prompt,
+            )
             audience = "Defense committee" if language == "en" and args.audience == "答辩委员会" else args.audience
             outline = director.plan(index, audience, args.duration)
         except Exception as exc:
@@ -358,7 +430,12 @@ def main() -> int:
             if args.table_ocr:
                 index = transcribe_tables(index, TableReader())
             language = normalize(index.paper.language)
-            director = build_director(offline=args.offline, language=language)
+            director = build_director(
+                offline=args.offline,
+                language=language,
+                style=args.style,
+                focus_prompt=args.focus_prompt,
+            )
             audience = "Defense committee" if language == "en" and args.audience == "答辩委员会" else args.audience
             outline = director.plan(index, audience, args.duration)
         except Exception as exc:
@@ -416,7 +493,7 @@ def main() -> int:
                 if store:
                     store.save(project)
             try:
-                design = DesignTokens()
+                design = DesignTokens.for_theme(args.theme)
                 layouts = academic_layouts()
                 writer = build_slide_writer(
                     offline=args.offline,
@@ -425,6 +502,9 @@ def main() -> int:
                     generate_images=args.generate_images,
                     checkpoint_path=store.writing_checkpoint_path if store else None,
                     language=project.output_language,
+                    style=args.style,
+                    focus_prompt=args.focus_prompt,
+                    table_ocr=args.table_ocr,
                 )
                 asset_dir = (
                     _asset_dir_for(args.paper)
@@ -445,6 +525,7 @@ def main() -> int:
                         slides=slides,
                         design=design,
                         layouts=layouts,
+                        theme=design.theme_name,
                         output_language=project.output_language,
                     )
                     project = DeckProject(
@@ -493,7 +574,14 @@ def main() -> int:
         try:
             renderer = (
                 TemplateFillerRenderer(
-                    template_path, screenshot_exporter=PowerPointScreenshotExporter()
+                    template_path,
+                    screenshot_exporter=PowerPointScreenshotExporter(),
+                    image_generator=build_image_generator() if args.generate_images else None,
+                    asset_dir=(
+                        _asset_dir_for(args.paper)
+                        if args.paper
+                        else Path("var") / "assets" / Path(project.paper.source_name).stem
+                    ),
                 )
                 if template_path
                 else FixedTemplateRenderer(
@@ -512,6 +600,7 @@ def main() -> int:
                     max_rounds=args.revision_rounds,
                     max_slides=2,
                     use_examiner=True,
+                    judge=build_slide_judge(offline=args.offline, language=project.output_language),
                 ).run(
                     project.deck,
                     args.render,
@@ -556,7 +645,17 @@ def main() -> int:
             )
             project = reset_gate(project, EXPORT_GATE)
             if qa is not None and qa.passed and args.approve_export:
-                project = approve_gate(project, EXPORT_GATE, args.approver)
+                project = _audit_claims(project, offline=args.offline)
+                blocker = _export_approval_blocker(project, args.acknowledge_unverified)
+                if project.qa is None or not project.qa.passed or blocker:
+                    reason = blocker or "证据审计未通过，不能批准导出"
+                    if store:
+                        store.save(project)
+                    print(f"[审批拦截] {reason}", file=sys.stderr)
+                    return 2
+                project = approve_gate(
+                    project, EXPORT_GATE, args.approver, note=_export_approval_note(project)
+                )
                 project = project.model_copy(
                     update={"stage": ProjectStage.REVIEWED}
                 )
@@ -602,10 +701,17 @@ def main() -> int:
             print(f"PDF：{pdf_path}")
 
     if args.approve_export:
-        if project.qa is None or not project.qa.passed:
-            print("[审批失败] QA 尚未通过。", file=sys.stderr)
+        project = _audit_claims(project, offline=args.offline)
+        if store:
+            store.save(project)
+        blocker = _export_approval_blocker(project, args.acknowledge_unverified)
+        if project.qa is None or not project.qa.passed or blocker:
+            reason = blocker or "QA 或证据审计尚未通过"
+            print(f"[审批失败] {reason}", file=sys.stderr)
             return 2
-        project = approve_gate(project, EXPORT_GATE, args.approver)
+        project = approve_gate(
+            project, EXPORT_GATE, args.approver, note=_export_approval_note(project)
+        )
         project = project.model_copy(update={"stage": ProjectStage.REVIEWED})
         if store:
             store.save(project)
