@@ -1,6 +1,7 @@
 """PDF 导出：可注入 PowerPoint 服务、项目接口、CLI 与错误处理。"""
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from paperstage.domain.models import RenderReceipt, SlideReceipt
 from paperstage.fixtures.demo import build_demo_project
 from paperstage.rendering import pdf_export
 from paperstage.rendering.pdf_export import PowerPointPDFExporter
+from paperstage.workflow.approvals import EXPORT_GATE, approve_gate, default_gates, reset_gate
 from paperstage.workflow.store import ProjectStore
 
 PROJECT_ID = "abcdef123456"
@@ -34,15 +36,19 @@ class FakePDFExporter:
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
-    monkeypatch.setattr(web.app.state, "signer", None)
+    monkeypatch.setattr(web.app.state, "signer", None, raising=False)
     with TestClient(web.app) as http:
         yield http
 
 
-def _rendered_project(project_id: str = PROJECT_ID, *, owner: str | None = None) -> Path:
+def _rendered_project(
+    project_id: str = PROJECT_ID, *, owner: str | None = None, approved: bool = True
+) -> Path:
     directory = web.PROJECTS_ROOT / project_id
     directory.mkdir(parents=True, exist_ok=True)
-    project = build_demo_project()
+    project = build_demo_project().model_copy(update={"approvals": default_gates()})
+    if approved:
+        project = approve_gate(project, EXPORT_GATE, "tester")
     run_dir = directory / "renders" / ("a" * 24)
     run_dir.mkdir(parents=True, exist_ok=True)
     pptx = run_dir / "deck.pptx"
@@ -72,7 +78,7 @@ class TestPowerPointPDFExporter:
             return SimpleNamespace(returncode=returncode)
         return run
 
-    def test_exports_with_export_as_fixed_format(self, tmp_path, monkeypatch):
+    def test_exports_with_save_as_pdf(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
         calls = []
         monkeypatch.setattr(pdf_export.subprocess, "run", self._fake_run(calls))
@@ -85,11 +91,32 @@ class TestPowerPointPDFExporter:
         assert result == output.resolve()
         assert output.read_bytes() == PDF_BYTES
         command, kwargs = calls[0]
-        assert "ExportAsFixedFormat" in command[-1]
+        assert "$presentation.SaveAs($env:PAPERSTAGE_PDF_OUTPUT, 32)" in command[-1]
+        assert "$presentation.ExportAsFixedFormat(" not in command[-1]
         assert kwargs["timeout"] == 15
         assert kwargs["env"]["PAPERSTAGE_PDF_INPUT"] != str(source.resolve())
         assert Path(kwargs["env"]["PAPERSTAGE_PDF_INPUT"]).parent != tmp_path
         assert not Path(kwargs["env"]["PAPERSTAGE_PDF_INPUT"]).exists()
+
+    @pytest.mark.skipif(
+        os.getenv("PAPERSTAGE_ACCEPTANCE_POWERPOINT") != "1", reason="requires PowerPoint",
+    )
+    def test_real_powerpoint_pdf_export(self, tmp_path):
+        import fitz
+        from pptx import Presentation
+
+        source = tmp_path / "source.pptx"
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[1])
+        slide.shapes.title.text = "Real PDF export"
+        slide.placeholders[1].text = "PowerPoint COM acceptance"
+        presentation.save(source)
+
+        output = PowerPointPDFExporter().export(source, tmp_path / "exported.pdf")
+
+        with fitz.open(output) as document:
+            assert document.page_count == 1
+            assert "Real PDF export" in document[0].get_text()
 
     def test_default_output_is_next_to_pptx(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
@@ -211,6 +238,26 @@ def test_pdf_export_requires_pptx_and_reports_unavailable(client, monkeypatch):
     assert "PowerPoint COM 不可用" in response.json()["detail"]
     assert client.get(f"/api/projects/{PROJECT_ID}").json()["pdf_url"] is None
     assert client.get(f"/api/projects/{PROJECT_ID}/export/pdf").status_code == 404
+
+
+def test_pdf_export_and_download_require_export_approval(client, monkeypatch):
+    _rendered_project(approved=False)
+    monkeypatch.setattr(web, "PowerPointPDFExporter", lambda: FakePDFExporter())
+    url = f"/api/projects/{PROJECT_ID}"
+
+    blocked = client.post(f"{url}/export/pdf")
+    assert blocked.status_code == 403
+    assert "批准导出" in blocked.json()["detail"]
+    assert client.get(url).json()["pdf_url"] is None
+
+    web._save(PROJECT_ID, approve_gate(web._project(PROJECT_ID), EXPORT_GATE, "tester"))
+    assert client.post(f"{url}/export/pdf").status_code == 200
+    assert client.get(url).json()["pdf_url"] == f"{url}/export/pdf"
+    assert client.get(f"{url}/export/pdf").status_code == 200
+
+    web._save(PROJECT_ID, reset_gate(web._project(PROJECT_ID), EXPORT_GATE))
+    assert client.get(f"{url}/export/pdf").status_code == 403
+    assert client.get(url).json()["pdf_url"] is None
 
 
 def test_pdf_export_rejects_output_outside_exports(tmp_path, client, monkeypatch):

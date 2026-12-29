@@ -1,16 +1,38 @@
+import logging
 import os
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from shutil import copyfile
-from tempfile import TemporaryDirectory
-from threading import Lock
-from typing import Protocol
+from tempfile import TemporaryDirectory, gettempdir
+from typing import Iterator, Protocol
+
+from ..workflow.store import ProjectStore
+from .office_cli import (
+    POPPLER_INSTALL_GUIDE,
+    SOFFICE_INSTALL_GUIDE,
+    convert_pptx_to_pdf_libreoffice,
+    find_pdftoppm,
+    find_soffice,
+    normalize_backend,
+    pdf_to_pngs_pdftoppm,
+)
+
+logger = logging.getLogger(__name__)
 
 
-_powerpoint_lock = Lock()
+# PowerPoint COM 可能被多个服务进程同时驱动，用跨进程文件锁串行化。
+_POWERPOINT_LOCK_PATH = Path(gettempdir()) / "paperstage-powerpoint.lock"
+_POWERPOINT_LOCK_TIMEOUT = 300.0
 _EXPORT_TIMEOUT = 120
+@contextmanager
+def powerpoint_lock() -> Iterator[None]:
+    with ProjectStore(_POWERPOINT_LOCK_PATH, lock_timeout=_POWERPOINT_LOCK_TIMEOUT).lock():
+        yield
+
+
 _EXPORT_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 trap {
@@ -49,7 +71,13 @@ class ScreenshotExporter(Protocol):
 
 
 class PowerPointScreenshotExporter:
-    """使用 PowerPoint 打开临时副本并导出每页 PNG。"""
+    """导出每页 PNG：Windows 优先 PowerPoint COM，可回退 LibreOffice + pdftoppm。"""
+
+    def __init__(self, timeout: int = _EXPORT_TIMEOUT, *, backend: str | None = None) -> None:
+        self.timeout = timeout
+        self.backend = normalize_backend(
+            backend if backend is not None else os.getenv("PAPERSTAGE_SCREENSHOT_BACKEND")
+        )
 
     def export(
         self,
@@ -63,6 +91,42 @@ class PowerPointScreenshotExporter:
         pptx_path = Path(pptx_path).resolve()
         output_dir = Path(output_dir).resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
+
+        if self.backend == "libreoffice":
+            return self._export_libreoffice(pptx_path, output_dir, width, height)
+        if self.backend == "powerpoint":
+            if sys.platform != "win32":
+                raise RuntimeError("PAPERSTAGE_SCREENSHOT_BACKEND=powerpoint 需要 Windows 和 PowerPoint")
+            return self._export_powerpoint(pptx_path, output_dir, width, height)
+
+        if sys.platform == "win32":
+            try:
+                return self._export_powerpoint(pptx_path, output_dir, width, height)
+            except RuntimeError as com_error:
+                if find_soffice() is None or find_pdftoppm() is None:
+                    raise
+                logger.warning("PowerPoint 截图导出失败，回退 LibreOffice + pdftoppm：%s", com_error)
+                try:
+                    return self._export_libreoffice(pptx_path, output_dir, width, height)
+                except RuntimeError as lo_error:
+                    raise RuntimeError(
+                        f"PowerPoint 截图失败（{com_error}）；LibreOffice 回退也失败：{lo_error}"
+                    ) from lo_error
+
+        if find_soffice() is None or find_pdftoppm() is None:
+            raise RuntimeError(
+                f"截图导出需要 Windows 和 PowerPoint，或安装 LibreOffice 与 Poppler。"
+                f"{SOFFICE_INSTALL_GUIDE} {POPPLER_INSTALL_GUIDE}"
+            )
+        return self._export_libreoffice(pptx_path, output_dir, width, height)
+
+    def _export_powerpoint(
+        self,
+        pptx_path: Path,
+        output_dir: Path,
+        width: int,
+        height: int,
+    ) -> list[Path]:
         # Give the copy a unique filename as PowerPoint can match an open deck by name.
         with TemporaryDirectory(prefix="powerpoint-", dir=output_dir) as directory:
             temporary = Path(directory)
@@ -81,6 +145,35 @@ class PowerPointScreenshotExporter:
                 raise RuntimeError("PowerPoint 没有导出完整的截图")
             return [by_number[index].replace(output_dir / f"slide-{index:02d}.png") for index in range(1, count + 1)]
 
+    def _export_libreoffice(
+        self,
+        pptx_path: Path,
+        output_dir: Path,
+        width: int,
+        height: int,
+    ) -> list[Path]:
+        soffice = find_soffice()
+        if soffice is None:
+            raise RuntimeError(f"截图导出不可用：{SOFFICE_INSTALL_GUIDE}")
+        pdftoppm = find_pdftoppm()
+        if pdftoppm is None:
+            raise RuntimeError(f"截图导出不可用：{POPPLER_INSTALL_GUIDE}")
+        with TemporaryDirectory(prefix="libreoffice-shots-", dir=output_dir) as directory:
+            pdf_path = convert_pptx_to_pdf_libreoffice(
+                pptx_path,
+                Path(directory) / "slides.pdf",
+                soffice=soffice,
+                timeout=self.timeout,
+            )
+            return pdf_to_pngs_pdftoppm(
+                pdf_path,
+                output_dir,
+                width=width,
+                height=height,
+                pdftoppm=pdftoppm,
+                timeout=self.timeout,
+            )
+
     def _export_copy(
         self, pptx_path: Path, output_dir: Path, width: int, height: int,
     ) -> int:
@@ -95,7 +188,7 @@ class PowerPointScreenshotExporter:
         }
         # PowerPoint can share an instance with open user presentations. Serialize
         # exports and keep COM cleanup inside the child process.
-        with _powerpoint_lock:
+        with powerpoint_lock():
             try:
                 result = subprocess.run(
                     ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", _EXPORT_SCRIPT],
@@ -104,7 +197,7 @@ class PowerPointScreenshotExporter:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NO_WINDOW,
-                    timeout=_EXPORT_TIMEOUT,
+                    timeout=self.timeout,
                 )
             except FileNotFoundError as exc:
                 raise RuntimeError("截图导出需要 Windows PowerShell") from exc
