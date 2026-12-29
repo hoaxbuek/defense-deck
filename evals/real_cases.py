@@ -39,4 +39,14 @@ REAL_CASES = (
         "url": "https://arxiv.org/pdf/2302.04761",
         "expected_keywords": ("tool", "API", "language model", "self-supervised", "Toolformer"),
     },
+    {
+        "id": "bert",
+        "url": "https://arxiv.org/pdf/1810.04805",
+        "expected_keywords": ("BERT", "bidirectional", "masked", "transformer", "fine-tuning"),
+    },
+    {
+        "id": "clip",
+        "url": "https://arxiv.org/pdf/2103.00020",
+        "expected_keywords": ("CLIP", "contrastive", "image", "text", "zero-shot"),
+    },
 )

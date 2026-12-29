@@ -1,14 +1,19 @@
 import argparse
+import hashlib
 import sys
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
+import subprocess
+
+from paperstage.llm.env import safe_load_dotenv as load_dotenv
 
 from paperstage.features.outline.paper import LocalPaperExtractor
-from paperstage.domain.models import EvidenceIndex
+from paperstage.domain.models import EvidenceIndex, EvidenceKind
 
 from .human import load_human_scores, merge_human_scores
 from .real_cases import REAL_CASES
-from .run import evaluate_case, write_reports
+from .run import MODEL, OFFLINE, evaluate_case, failed_result, require_mode, summarize, write_reports
 
 
 def _download(url: str, path: Path) -> None:
@@ -21,6 +26,42 @@ def _download(url: str, path: Path) -> None:
         path.write_bytes(response.read())
 
 
+def _provenance() -> dict:
+    root = Path(__file__).resolve().parents[1]
+    try:
+        revision = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+        ).strip()
+        dirty = subprocess.run(
+            ["git", "-C", str(root), "diff", "--quiet"], check=False
+        ).returncode != 0
+    except (OSError, subprocess.SubprocessError):
+        revision, dirty = "", True
+    sources = [
+        "evals/real.py",
+        "evals/run.py",
+        "evals/real_cases.py",
+        "src/paperstage/features/outline/paper.py",
+        "src/paperstage/features/outline/director.py",
+        "src/paperstage/features/writing/slide_writer.py",
+        "src/paperstage/features/slide_review/examiner.py",
+        "src/paperstage/rendering/renderer.py",
+        "src/paperstage/rendering/qa.py",
+    ]
+    return {
+        "schema_version": 2,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "code_revision": revision,
+        "code_dirty": dirty,
+        "python": sys.version.split()[0],
+        "source_sha256": {
+            name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+            for name in sources
+            if (root / name).is_file()
+        },
+    }
+
+
 def prepare_case(
     metadata: dict,
     cache_dir: Path,
@@ -28,12 +69,12 @@ def prepare_case(
     max_items: int = 200,
 ) -> dict:
     cache_path = cache_dir / f"{metadata['id']}.json"
+    paper_path = paper_dir / f"{metadata['id']}.pdf"
     if cache_path.exists():
         evidence = EvidenceIndex.model_validate_json(
             cache_path.read_text(encoding="utf-8")
         )
     else:
-        paper_path = paper_dir / f"{metadata['id']}.pdf"
         if not paper_path.exists():
             _download(metadata["url"], paper_path)
         evidence = LocalPaperExtractor(max_items=max_items).extract(
@@ -50,10 +91,24 @@ def prepare_case(
         "id": metadata["id"],
         "paper": evidence.paper,
         "evidence": evidence,
-        "expected_topics": ("背景", "方法", "结果", "局限"),
-        "expected_question_topics": ("方法", "结果", "局限", "贡献"),
+        "expected_kinds": (
+            EvidenceKind.BACKGROUND,
+            EvidenceKind.METHOD,
+            EvidenceKind.RESULT,
+            EvidenceKind.LIMITATION,
+        ),
+        "expected_question_kinds": (
+            EvidenceKind.METHOD,
+            EvidenceKind.RESULT,
+            EvidenceKind.LIMITATION,
+        ),
         "expected_keywords": metadata.get("expected_keywords", ()),
         "source_url": metadata["url"],
+        "input": {
+            "source_url": metadata["url"],
+            "paper_sha256": hashlib.sha256(paper_path.read_bytes()).hexdigest() if paper_path.is_file() else None,
+            "evidence_sha256": hashlib.sha256(cache_path.read_bytes()).hexdigest(),
+        },
     }
 
 
@@ -63,64 +118,28 @@ def run_real_suite(
     paper_dir: Path,
     max_items: int = 200,
     human_scores_path: Path | None = None,
+    *,
+    mode: str = OFFLINE,
 ) -> dict:
+    require_mode(mode)
     results = []
     for metadata in REAL_CASES:
+        case = None
         try:
             case = prepare_case(metadata, cache_dir, paper_dir, max_items)
-            result = evaluate_case(case, output_root)
+            result = evaluate_case(case, output_root, mode=mode)
         except Exception as exc:
-            result = {
-                "id": metadata["id"],
-                "title": metadata["id"],
-                "passed": False,
-                "failures": [str(exc)],
-                "slides": 0,
-                "questions": 0,
-                "citation_coverage": 0.0,
-                "keyword_coverage": 0.0,
-                "topic_coverage": {},
-                "question_coverage": {},
-                "qa_errors": 0,
-                "overflow_slides": 0,
-                "duration_seconds": 0.0,
-                "pptx_path": "",
-            }
+            result = failed_result(metadata["id"], metadata["id"], mode, str(exc))
         result["source_url"] = metadata["url"]
+        result["input"] = case.get("input", {}) if case else {}
         results.append(result)
 
-    passed = sum(1 for result in results if result["passed"])
     report = {
-        "total": len(results),
-        "passed": passed,
-        "pass_rate": round(passed / max(1, len(results)), 4),
-        "avg_slides": round(
-            sum(result["slides"] for result in results) / max(1, len(results)),
-            2,
-        ),
-        "avg_questions": round(
-            sum(result["questions"] for result in results) / max(1, len(results)),
-            2,
-        ),
-        "avg_citation_coverage": round(
-            sum(result["citation_coverage"] for result in results)
-            / max(1, len(results)),
-            3,
-        ),
-        "avg_keyword_coverage": round(
-            sum(result.get("keyword_coverage", 0.0) for result in results)
-            / max(1, len(results)),
-            3,
-        ),
-        "total_qa_errors": sum(result["qa_errors"] for result in results),
-        "total_overflow_slides": sum(
-            result["overflow_slides"] for result in results
-        ),
-        "total_duration_seconds": round(
-            sum(result["duration_seconds"] for result in results),
-            3,
-        ),
-        "results": results,
+        "version": 2,
+        "trials": 1,
+        "max_items": max_items,
+        **summarize(results, mode),
+        "provenance": _provenance(),
     }
     if human_scores_path:
         report = merge_human_scores(
@@ -132,6 +151,7 @@ def run_real_suite(
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
+    load_dotenv()
     parser = argparse.ArgumentParser(description="真实论文答辩 PPT 评测")
     parser.add_argument("--output", type=Path, default=Path("var/real-eval/output"))
     parser.add_argument("--cache", type=Path, default=Path("var/real-eval/cache"))
@@ -140,6 +160,12 @@ def main() -> int:
     parser.add_argument("--markdown", type=Path, default=Path("var/real-eval/report.md"))
     parser.add_argument("--max-items", type=int, default=200)
     parser.add_argument("--human-scores", type=Path)
+    parser.add_argument(
+        "--mode",
+        choices=(OFFLINE, MODEL),
+        default=OFFLINE,
+        help="offline 验证离线回退链路；model 调用真实模型 Director/Writer/Examiner",
+    )
     args = parser.parse_args()
 
     report = run_real_suite(
@@ -148,10 +174,11 @@ def main() -> int:
         args.papers,
         args.max_items,
         args.human_scores,
+        mode=args.mode,
     )
     write_reports(report, args.report, args.markdown)
     print(
-        f"真实论文 {report['total']} 篇，通过 {report['passed']}，"
+        f"模式 {report['mode']}，真实论文 {report['total']} 篇，通过 {report['passed']}，"
         f"通过率 {report['pass_rate'] * 100:.1f}%"
     )
     if report.get("human"):

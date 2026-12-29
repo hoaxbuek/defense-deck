@@ -174,8 +174,17 @@ def build_cases() -> list[dict]:
                 "id": case_id,
                 "paper": paper,
                 "evidence": evidence,
-                "expected_topics": ("背景", "方法", "结果", "局限"),
-                "expected_question_topics": ("方法", "结果", "局限", "贡献"),
+                "expected_kinds": (
+                    EvidenceKind.BACKGROUND,
+                    EvidenceKind.METHOD,
+                    EvidenceKind.RESULT,
+                    EvidenceKind.LIMITATION,
+                ),
+                "expected_question_kinds": (
+                    EvidenceKind.METHOD,
+                    EvidenceKind.RESULT,
+                    EvidenceKind.LIMITATION,
+                ),
             }
         )
     return cases
