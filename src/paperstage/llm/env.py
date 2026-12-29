@@ -1,8 +1,22 @@
+import logging
 import os
+
+from dotenv import load_dotenv as _dotenv_load
+
+logger = logging.getLogger(__name__)
+
+
+def safe_load_dotenv(*args, **kwargs) -> bool:
+    """Load .env when readable; ignore permission/OS errors in restricted environments."""
+    try:
+        return bool(_dotenv_load(*args, **kwargs))
+    except OSError as exc:
+        logger.debug("跳过无法读取的 .env 文件：%s", exc)
+        return False
 
 
 def model_timeout(default: float = 120.0) -> float:
-    raw = os.getenv("LLM_TIMEOUT") or os.getenv("LOL_MODEL_TIMEOUT")
+    raw = os.getenv("LLM_TIMEOUT")
     if not raw:
         return default
     try:

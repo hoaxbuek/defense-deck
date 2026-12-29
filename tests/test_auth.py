@@ -21,7 +21,7 @@ SHARED_ID = "ccccccccccc3"
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "PROJECTS_ROOT", tmp_path)
-    monkeypatch.setattr(web.app.state, "signer", None)
+    monkeypatch.setattr(web.app.state, "signer", None, raising=False)
     with TestClient(web.app) as http:
         yield http
 
@@ -145,12 +145,32 @@ class TestOwnershipFiles:
         auth.write_owner(tmp_path, "alice")
         assert auth.read_owner(tmp_path) == "alice"
 
-    def test_missing_or_broken(self, tmp_path):
+    def test_missing_returns_none_and_broken_raises(self, tmp_path):
         assert auth.read_owner(tmp_path) is None
-        (tmp_path / "owner.json").write_text("{not json", encoding="utf-8")
-        assert auth.read_owner(tmp_path) is None
-        (tmp_path / "owner.json").write_text(json.dumps({"owner": ""}), encoding="utf-8")
-        assert auth.read_owner(tmp_path) is None
+
+    @pytest.mark.parametrize("raw", [
+        "{not json",
+        "",
+        "[]",
+        "null",
+        '{"owner": ""}',
+        '{"owner": "   "}',
+        '{"owner": 123}',
+        '{"owner": null}',
+    ])
+    def test_invalid_owner_file_raises(self, tmp_path, raw):
+        (tmp_path / "owner.json").write_text(raw, encoding="utf-8")
+        with pytest.raises(auth.OwnerFileError):
+            auth.read_owner(tmp_path)
+
+    def test_write_owner_rejects_invalid_and_is_atomic(self, tmp_path):
+        for value in ("", "  ", None, 123):
+            with pytest.raises(auth.OwnerFileError):
+                auth.write_owner(tmp_path, value)
+        assert not (tmp_path / "owner.json").exists()
+        auth.write_owner(tmp_path, "alice")
+        assert auth.read_owner(tmp_path) == "alice"
+        assert not list(tmp_path.glob("*.tmp"))
 
 
 class TestAuthOff:
@@ -227,6 +247,29 @@ class TestAuthOn:
         assert client.get("/api/session").json()["user"] is None
         assert client.get("/api/projects").status_code == 401
 
+    def test_corrupt_owner_file_fails_closed_for_http_list_and_sse(self, client, auth_on):
+        from starlette.requests import Request
+
+        bad_payloads = ["{broken", "", "[]", '{"owner": ""}', '{"owner": 123}']
+        bad_ids = [f"ddddddddddd{i:x}" for i in range(1, len(bad_payloads) + 1)]
+        for project_id, raw in zip(bad_ids, bad_payloads):
+            _project(project_id, owner="alice")
+            (web.PROJECTS_ROOT / project_id / "owner.json").write_text(raw, encoding="utf-8")
+        _project(SHARED_ID)
+
+        _login(client, "alice", "alice-pass")
+        listed = {item["project_id"] for item in client.get("/api/projects").json()["projects"]}
+        assert listed == {SHARED_ID}
+        for project_id in bad_ids:
+            assert client.get(f"/api/projects/{project_id}").status_code == 403
+            token = client.cookies.get(web.COOKIE_NAME)
+            request = Request({
+                "type": "http", "method": "GET", "path": f"/api/projects/{project_id}/events",
+                "headers": [(b"cookie", f"{web.COOKIE_NAME}={token}".encode())],
+                "app": web.app, "client": ("test", 123), "server": ("testserver", 80), "scheme": "http",
+            })
+            assert web._stream_allowed(request, project_id) is False
+
     def test_projects_are_isolated_between_users(self, client, auth_on):
         _project(ALICE_ID, owner="alice")
         _project(BOB_ID, owner="bob")
@@ -270,3 +313,77 @@ class TestAuthOn:
         response = client.get(f"/api/projects/{ALICE_ID}/events?once=1&interval=0.2")
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
+
+
+class TestLoginHardening:
+    def test_repeated_failures_lock_the_account(self, client, auth_on, monkeypatch):
+        monkeypatch.setattr(web, "_login_throttle", auth.LoginThrottle(limit=3, window=60))
+
+        for _ in range(3):
+            assert _login(client, "alice", "wrong").status_code == 401
+
+        locked = _login(client, "alice", "alice-pass")
+        assert locked.status_code == 429
+        assert "登录失败次数过多" in locked.json()["detail"]
+        # 其他账号不受影响
+        assert _login(client, "bob", "bob-pass").status_code == 200
+
+    def test_successful_login_clears_failures(self, client, auth_on, monkeypatch):
+        monkeypatch.setattr(web, "_login_throttle", auth.LoginThrottle(limit=2, window=60))
+
+        assert _login(client, "alice", "wrong").status_code == 401
+        assert _login(client, "alice", "alice-pass").status_code == 200
+        assert _login(client, "alice", "wrong").status_code == 401
+        assert _login(client, "alice", "alice-pass").status_code == 200
+
+    def test_logout_revokes_the_issued_token(self, client, auth_on):
+        assert _login(client, "alice", "alice-pass").status_code == 200
+        token = client.cookies.get(auth.COOKIE_NAME)
+        assert client.get("/api/session").json()["user"] == "alice"
+
+        client.cookies.clear()
+        client.cookies.set(auth.COOKIE_NAME, token)
+        assert client.post("/api/logout").status_code == 200
+
+        client.cookies.clear()
+        client.cookies.set(auth.COOKIE_NAME, token)
+        assert client.get("/api/session").json()["user"] is None
+        assert client.get(f"/api/projects/{ALICE_ID}").status_code == 401
+
+    def test_revoked_token_is_rejected_by_signer(self):
+        signer = auth.SessionSigner(b"secret")
+        token = signer.issue("alice")
+        assert signer.read(token) == "alice"
+        signer.revoke(token)
+        assert signer.read(token) is None
+        # 重新签发的令牌必须可用，即使和被吊销的那个在同一秒内
+        assert signer.read(signer.issue("alice")) == "alice"
+
+    def test_plaintext_accounts_need_explicit_opt_in(self, monkeypatch):
+        monkeypatch.setenv("PAPERSTAGE_USERS", f"alice:{ALICE_HASH},dev:plain:dev")
+
+        assert auth.UserDirectory.from_env().names() == ["alice"]
+
+        monkeypatch.setenv("PAPERSTAGE_ALLOW_PLAINTEXT", "1")
+        assert auth.UserDirectory.from_env().names() == ["alice", "dev"]
+
+    def test_refuses_public_host_without_auth(self, monkeypatch):
+        monkeypatch.delenv("PAPERSTAGE_AUTH", raising=False)
+        monkeypatch.setenv("PAPERSTAGE_WEB_HOST", "0.0.0.0")
+
+        with pytest.raises(SystemExit, match="无认证模式"):
+            web.main()
+
+    def test_allows_loopback_without_auth(self, monkeypatch):
+        monkeypatch.delenv("PAPERSTAGE_AUTH", raising=False)
+        monkeypatch.setenv("PAPERSTAGE_WEB_HOST", "127.0.0.1")
+        calls = []
+        monkeypatch.setattr(
+            web.uvicorn if hasattr(web, "uvicorn") else __import__("uvicorn"),
+            "run",
+            lambda *args, **kwargs: calls.append(kwargs),
+        )
+
+        web.main()
+
+        assert calls and calls[0]["host"] == "127.0.0.1"

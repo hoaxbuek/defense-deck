@@ -11,11 +11,31 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+from pptx import Presentation
 
 from paperstage.app import web
 from paperstage.domain.models import DeckProject, ProjectStage
 from paperstage.fixtures.demo import build_demo_project
 from paperstage.workflow.approvals import OUTLINE_GATE, approve_gate, default_gates
+
+
+class FakeScreenshotExporter:
+    """按 PPTX 实际页数导出非空白截图，让截图回流 QA 能真正跑通。"""
+
+    def export(self, pptx_path, output_dir, width=1280, height=720):
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for index in range(1, len(Presentation(pptx_path).slides) + 1):
+            path = output_dir / f"slide-{index:02d}.png"
+            image = Image.new("RGB", (width, height), "white")
+            ImageDraw.Draw(image).rectangle(
+                [width // 8, height // 8, width * 7 // 8, height * 7 // 8], fill="#1F4E79"
+            )
+            image.save(path)
+            paths.append(path)
+        return paths
 
 
 def main():
@@ -27,7 +47,7 @@ def main():
         parser.error("项目数和并发数必须为正整数")
 
     with TemporaryDirectory() as tmp, patch.object(web, "PROJECTS_ROOT", Path(tmp)), \
-            patch.object(web, "PowerPointScreenshotExporter", lambda: None), \
+            patch.object(web, "PowerPointScreenshotExporter", FakeScreenshotExporter), \
             patch.dict(os.environ, {"PAPERSTAGE_WEB_WORKERS": str(args.workers)}):
         urls = []
         sample = build_demo_project()

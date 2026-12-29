@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..domain.models import DeckProject
+from .fencing import check_write_guard
 
 CURRENT_STATE_VERSION = 2
 LEGACY_STATE_VERSION = 1
@@ -20,9 +21,11 @@ _MIGRATIONS = {
 
 
 def write_json_atomic(path: Path, value: dict) -> None:
+    check_write_guard()
     temporary = path.with_name(path.name + ".tmp")
     try:
         temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        check_write_guard()
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -108,12 +111,14 @@ class ProjectStore:
     def update(self, mutate) -> DeckProject:
         """Read-modify-write under the file lock so concurrent writers cannot drop state."""
         with self.lock():
+            check_write_guard()
             project = self._load_unlocked()
             if project is None:
                 raise ValueError("项目状态尚未生成")
             updated = mutate(project)
             if updated is None:
                 raise ValueError("修改函数必须返回项目状态")
+            check_write_guard()
             self._save_unlocked(updated)
             return updated
 
@@ -124,6 +129,7 @@ class ProjectStore:
         return self._decode(text)
 
     def _save_unlocked(self, project: DeckProject) -> None:
+        check_write_guard()
         payload = {
             "state_version": CURRENT_STATE_VERSION,
             "project": project.model_dump(mode="json"),
@@ -132,6 +138,7 @@ class ProjectStore:
 
     def save(self, project: DeckProject) -> None:
         with self.lock():
+            check_write_guard()
             self._save_unlocked(project)
 
     @staticmethod

@@ -14,11 +14,23 @@ from threading import Condition, Event, Lock, local
 from typing import Callable
 from uuid import uuid4
 
+from .fencing import LeaseLostError, guarded_writes
 from .metrics import JobMetrics, current_metrics
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 def _env_seconds(name: str, default: float) -> float:
@@ -69,12 +81,17 @@ class JobManager:
         worker_id: str | None = None,
         lease_seconds: float | None = None,
         poll_interval: float | None = None,
+        max_attempts: int | None = None,
     ):
         self.path = path
         self.worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
         self.lease_seconds = (
             lease_seconds if lease_seconds is not None
             else _env_seconds("PAPERSTAGE_JOB_LEASE_SECONDS", 30.0)
+        )
+        self.max_attempts = (
+            max_attempts if max_attempts is not None
+            else _env_int("PAPERSTAGE_JOB_MAX_ATTEMPTS", 3)
         )
         self.heartbeat_interval = max(0.01, self.lease_seconds / 3)
         self.poll_interval = (
@@ -147,6 +164,21 @@ class JobManager:
             self._wake.notify()
         return job
 
+    def cancel(self, project_id: str) -> bool:
+        """取消排队或执行中的任务。
+
+        执行中的任务靠作废 claim_id 打断：下一次进度更新或项目写入会抛
+        LeaseLostError，过期执行者随即停止且不会回写结果。
+        """
+        with self._db() as db:
+            cursor = db.execute(
+                "UPDATE jobs SET status='cancelled', message='已取消', finished_at=?, "
+                "worker_id='', claim_id='', lease_expires_at=0, payload='{}' "
+                "WHERE project_id=? AND status IN ('queued', 'running')",
+                (_now(), project_id),
+            )
+        return cursor.rowcount == 1
+
     def forget(self, project_id: str) -> bool:
         """删除项目的任务记录。仍在排队或执行时不动，返回是否可以删除。"""
         with self._db() as db:
@@ -180,16 +212,37 @@ class JobManager:
         with self._db() as db:
             if active:
                 job_id, claim_id = active
-                db.execute(
+                cursor = db.execute(
                     "UPDATE jobs SET message=?, phase=? "
-                    "WHERE project_id=? AND job_id=? AND claim_id=? AND status='running'",
-                    (message, phase, project_id, job_id, claim_id),
+                    "WHERE project_id=? AND job_id=? AND claim_id=? AND status='running' AND lease_expires_at > ?",
+                    (message, phase, project_id, job_id, claim_id, time.time()),
                 )
+                if cursor.rowcount != 1:
+                    raise LeaseLostError("任务租约已失效，停止更新执行状态")
             else:
                 db.execute(
                     "UPDATE jobs SET message=?, phase=? WHERE project_id=? AND status='running'",
                     (message, phase, project_id),
                 )
+
+    def owns_claim(self, claim_id: str) -> bool:
+        if not claim_id:
+            return False
+        with self._db() as db:
+            row = db.execute(
+                "SELECT 1 FROM jobs WHERE claim_id=? AND status='running' AND lease_expires_at > ? LIMIT 1",
+                (claim_id, time.time()),
+            ).fetchone()
+        return row is not None
+
+    @contextmanager
+    def claim_guard(self, claim_id: str):
+        def assert_owned() -> None:
+            if not self.owns_claim(claim_id):
+                raise LeaseLostError("任务租约已被接管或已过期，拒绝写入项目副作用")
+
+        with guarded_writes(assert_owned):
+            yield
 
     @contextmanager
     def workers(
@@ -266,18 +319,32 @@ class JobManager:
         with self._db() as db:
             # BEGIN IMMEDIATE 先拿写锁，多个进程同时领取时严格串行。
             db.execute("BEGIN IMMEDIATE")
+            # 租约反复过期的任务不再无限接管：达到上限就标成失败，保留错误原因。
+            db.execute("""
+                UPDATE jobs SET status='failed', message='重试次数用尽', error=?, finished_at=?,
+                    worker_id='', claim_id='', lease_expires_at=0
+                WHERE attempts >= ?
+                  AND (status='queued'
+                       OR (status='running' AND (lease_expires_at <= 0 OR lease_expires_at < ?)))
+            """, (
+                f"任务连续 {self.max_attempts} 次未能完成（租约过期），已停止重试",
+                _now(),
+                self.max_attempts,
+                now,
+            ))
             row = db.execute("""
                 UPDATE jobs SET status='running', message='开始执行', started_at=?,
                     worker_id=?, claim_id=?, lease_expires_at=?, attempts=attempts + 1
                 WHERE project_id = (
                     SELECT project_id FROM jobs
-                    WHERE status='queued'
-                       OR (status='running' AND (lease_expires_at <= 0 OR lease_expires_at < ?))
+                    WHERE (status='queued'
+                           OR (status='running' AND (lease_expires_at <= 0 OR lease_expires_at < ?)))
+                      AND attempts < ?
                     ORDER BY CASE WHEN status='queued' THEN 0 ELSE 1 END, queued_at, project_id
                     LIMIT 1
                 )
                 RETURNING *
-            """, (_now(), self.worker_id, claim_id, lease, now)).fetchone()
+            """, (_now(), self.worker_id, claim_id, lease, now, self.max_attempts)).fetchone()
         if row is None:
             return None
         fields = dict(row)
@@ -334,8 +401,18 @@ class JobManager:
                     self._active_claims[claim_id] = job.job_id
             metrics = JobMetrics()
             token = current_metrics.set(metrics)
+            lease_lost = False
             try:
-                handle(job, json.loads(payload))
+                if claim_id:
+                    with self.claim_guard(claim_id):
+                        handle(job, json.loads(payload))
+                else:
+                    handle(job, json.loads(payload))
+            except LeaseLostError:
+                lease_lost = True
+                logging.getLogger(__name__).info(
+                    "PaperStage job %s 租约失效，已停止过期执行者的项目写入", job.job_id
+                )
             except Exception as exc:
                 status, message, error = "failed", "执行失败", str(exc)
                 logging.getLogger(__name__).exception("PaperStage job %s failed", job.job_id)
@@ -344,7 +421,8 @@ class JobManager:
             finally:
                 current_metrics.reset(token)
             try:
-                self._finish(job, metrics, status, message, error, claim_id=claim_id)
+                if not lease_lost:
+                    self._finish(job, metrics, status, message, error, claim_id=claim_id)
             finally:
                 if claim_id:
                     with self._active_lock:
