@@ -3,10 +3,8 @@ import os
 from typing import Callable
 
 
-from ...llm.chat import request_chat
+from ...llm.chat import ChatClient
 from ...language import clip_text, is_english, require_english_prose
-
-from ...llm.env import model_timeout
 from ...domain.models import (
     DeckSpec,
     DefenseQuestion,
@@ -114,19 +112,22 @@ class OpenAICompatibleExaminer:
         base_url: str | None = None,
         timeout: float | None = None,
         complete: Callable[[str, str], str] | None = None,
+        max_evidence: int = 80,
+        client: ChatClient | None = None,
     ) -> None:
-        self.model = model or os.getenv("LLM_MODEL", "")
-        self.api_key = api_key or os.getenv("LLM_API_KEY", "")
-        self.base_url = (
-            base_url or os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"
-        ).rstrip("/")
-        self.timeout = timeout or model_timeout()
+        self.max_evidence = max(1, max_evidence)
+        self._client = client or ChatClient(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            complete=complete,
+        )
+        self.model = self._client.model
+        self.api_key = self._client.api_key
+        self.base_url = self._client.base_url
+        self.timeout = self._client.timeout
         self._complete = complete
-        if complete is None:
-            if not self.model:
-                raise ValueError("缺少 LLM_MODEL")
-            if not self.api_key:
-                raise ValueError("缺少 LLM_API_KEY")
 
     def examine(self, deck: DeckSpec, evidence: EvidenceIndex) -> ExaminerReport:
         system = (
@@ -142,16 +143,8 @@ class OpenAICompatibleExaminer:
             system += " Write the questions, rationales, answer points and weak points in English."
         user = json.dumps(
             {
-                "deck": deck.model_dump(mode="json"),
-                "evidence": [
-                    {
-                        "evidence_id": item.evidence_id,
-                        "kind": item.kind.value,
-                        "text": (item.summary or item.quote)[:360],
-                        "citation": item.citation,
-                    }
-                    for item in evidence.items
-                ],
+                "deck": self._deck_payload(deck),
+                "evidence": self._evidence_payload(deck, evidence),
             },
             ensure_ascii=False,
         )
@@ -176,18 +169,76 @@ class OpenAICompatibleExaminer:
         raise ValueError(f"Examiner 生成失败：{last_error}")
 
     def _chat(self, system: str, user: str) -> str:
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
+        return self._client.complete(system, user)
+
+    @staticmethod
+    def _deck_payload(deck: DeckSpec) -> dict:
+        slides = []
+        for slide in deck.slides:
+            entry = {
+                "slide_id": slide.slide_id,
+                "title": slide.title,
+                "key_message": slide.key_message,
+                "bullets": slide.bullets,
+                "speaker_notes": slide.speaker_notes[:400],
+                "evidence_ids": slide.evidence_ids,
+            }
+            if slide.visual is not None:
+                entry["visual"] = {
+                    "kind": slide.visual.kind.value,
+                    "description": slide.visual.description[:240],
+                    "evidence_id": slide.visual.evidence_id,
+                }
+            slides.append(entry)
+        return {
+            "paper": {
+                "title": deck.paper.title,
+                "authors": deck.paper.authors[:5],
+                "language": deck.paper.language,
+            },
+            "output_language": deck.output_language,
+            "slides": slides,
+        }
+
+    def _evidence_payload(self, deck: DeckSpec, evidence: EvidenceIndex) -> list[dict]:
+        cited = {
+            evidence_id
+            for slide in deck.slides
+            for evidence_id in (
+                *slide.evidence_ids,
+                *([slide.visual.evidence_id] if slide.visual and slide.visual.evidence_id else []),
+            )
+        }
+        kind_rank = {
+            EvidenceKind.LIMITATION: 0,
+            EvidenceKind.RESULT: 1,
+            EvidenceKind.METHOD: 2,
+            EvidenceKind.CONTRIBUTION: 3,
+            EvidenceKind.TABLE: 4,
+            EvidenceKind.PROBLEM: 5,
+        }
+        ordered = sorted(
+            evidence.items,
+            key=lambda item: (
+                0 if item.evidence_id in cited else 1,
+                kind_rank.get(item.kind, 9),
+                item.page or 0,
+                item.evidence_id,
+            ),
+        )[: self.max_evidence]
+        return [
+            {
+                "evidence_id": item.evidence_id,
+                "kind": item.kind.value,
+                "text": (item.summary or item.quote)[:360],
+                "citation": item.citation,
+            }
+            for item in ordered
         ]
-        return request_chat(self.base_url, self.api_key, self.timeout, self.model, messages)
 
     @staticmethod
     def _json_object(text: str) -> dict:
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError(f"模型没有返回 JSON：{text[:120]}")
-        return json.loads(text[start : end + 1])
+        return ChatClient.json_object(text)
 
     def _parse(
         self,

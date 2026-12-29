@@ -14,6 +14,7 @@ from ...domain.models import (
     SlideSpec,
 )
 from .checks import numeric_statements, rewrite_number_issues
+from .quality import DEFAULT_JUDGE_THRESHOLD, JudgeVerdict, SlideJudge
 from ...workflow.metrics import measure_agent
 from ...llm.chat import ChatClient
 from ...language import (
@@ -38,6 +39,7 @@ class RevisionOutcome:
     renders: int = 0
     examiner: ExaminerReport | None = None
     warnings: list[str] = field(default_factory=list)
+    judge_scores: dict[str, float] = field(default_factory=dict)
 
 
 class SlideReviser(Protocol):
@@ -209,8 +211,9 @@ class LLMSlideReviser:
         )
         last_error = ""
         for _ in range(2):
+            prompt = user if not last_error else f"{user}\n上次输出不合格：{last_error}\n请只输出修正后的 JSON。"
             try:
-                data = ChatClient.json_object(self.chat.complete(system, user))
+                data = ChatClient.json_object(self.chat.complete(system, prompt))
                 raw = data.get("slide", data)
                 bullets = raw.get("bullets")
                 if not isinstance(bullets, list) or not 2 <= len(bullets) <= 5:
@@ -252,17 +255,30 @@ class RevisionLoop:
         max_rounds: int = 1,
         max_slides: int = 2,
         use_examiner: bool = True,
+        judge: SlideJudge | None = None,
+        judge_threshold: float | None = None,
     ) -> None:
         if max_rounds < 0:
             raise ValueError("max_rounds 不能为负数")
         if max_slides < 1:
             raise ValueError("max_slides 至少为 1")
+        if judge_threshold is None:
+            try:
+                threshold = float(os.getenv("PAPERSTAGE_JUDGE_THRESHOLD", "") or DEFAULT_JUDGE_THRESHOLD)
+            except ValueError:
+                threshold = DEFAULT_JUDGE_THRESHOLD
+        else:
+            threshold = float(judge_threshold)
+        if not 1 <= threshold <= 5:
+            raise ValueError("judge_threshold 必须在 1-5 之间")
         self.reviser = reviser
         self.renderer = renderer
         self.reviewer = reviewer
         self.max_rounds = max_rounds
         self.max_slides = max_slides
         self.use_examiner = use_examiner
+        self.judge = judge
+        self.judge_threshold = threshold
 
     def run(
         self,
@@ -295,12 +311,16 @@ class RevisionLoop:
         if self.max_rounds == 0:
             return best
 
-        attempted_questions: set[tuple[str, str]] = set()
+        judge_requests = self._judge_requests(current, evidence, best)
+        attempted_followups: dict[str, set[tuple[str, str]]] = {"Examiner": set(), "Judge": set()}
         for round_number in range(1, self.max_rounds + 1):
             requests = [
-                request for request in self._requests(current, qa, best.examiner)
-                if request.trigger != "Examiner"
-                or any((request.slide_id, message) not in attempted_questions for message in request.messages)
+                request for request in self._requests(current, qa, best.examiner, judge_requests)
+                if request.trigger not in attempted_followups
+                or any(
+                    (request.slide_id, message) not in attempted_followups[request.trigger]
+                    for message in request.messages
+                )
             ]
             if not requests:
                 break
@@ -319,8 +339,10 @@ class RevisionLoop:
                 take_warnings = getattr(self.reviser, "take_warnings", None)
                 if take_warnings is not None:
                     best.warnings.extend(take_warnings())
-                if request.trigger == "Examiner":
-                    attempted_questions.update((request.slide_id, message) for message in request.messages)
+                if request.trigger in attempted_followups:
+                    attempted_followups[request.trigger].update(
+                        (request.slide_id, message) for message in request.messages
+                    )
                 if candidate == slide or (evidence and rewrite_number_issues(slide, candidate, evidence)):
                     continue
                 by_id[request.slide_id] = candidate
@@ -346,7 +368,10 @@ class RevisionLoop:
                 passed=qa.passed,
             )
             best.renders += 1
-            if self._better(qa, receipt, best.qa, best.receipt):
+            # Examiner/Judge 触发的改写主要改善内容与备注，不改变确定性 QA 分数，允许平局接受；
+            # QA 阻塞触发的修订必须严格减少问题，避免没改善的改写原地打转。
+            allow_tie = all(request.trigger != "QA" for request in applied)
+            if self._better(qa, receipt, best.qa, best.receipt, allow_tie=allow_tie):
                 best.revisions.append(record)
                 current = revised
                 best.deck = revised
@@ -360,7 +385,38 @@ class RevisionLoop:
                 break
         return best
 
-    def _requests(self, deck: DeckSpec, qa: QAReport, examiner) -> list[RevisionRequest]:
+    def _judge_requests(
+        self, deck: DeckSpec, evidence: EvidenceIndex | None, outcome: RevisionOutcome,
+    ) -> dict[str, list[str]]:
+        if self.judge is None or evidence is None:
+            return {}
+        try:
+            verdicts = measure_agent("judge", self.judge.review, deck, evidence)
+        except Exception as exc:
+            outcome.warnings.append(f"评审 Agent 失败，本轮跳过评分：{exc}")
+            return {}
+        take_warnings = getattr(self.judge, "take_warnings", None)
+        if take_warnings is not None:
+            outcome.warnings.extend(take_warnings())
+        requests: dict[str, list[str]] = {}
+        for verdict in verdicts:
+            if isinstance(verdict, JudgeVerdict):
+                outcome.judge_scores[verdict.slide_id] = round(verdict.average, 2)
+            else:
+                continue
+            if verdict.average >= self.judge_threshold:
+                continue
+            messages = [
+                f"评审均分 {verdict.average:.1f} 低于阈值 {self.judge_threshold:.1f}，按评委视角修改这一页。"
+            ]
+            messages.extend(message for message in verdict.messages if message and message not in messages)
+            requests[verdict.slide_id] = messages
+        return requests
+
+    def _requests(
+        self, deck: DeckSpec, qa: QAReport, examiner,
+        judge_requests: dict[str, list[str]] | None = None,
+    ) -> list[RevisionRequest]:
         grouped: dict[str, list[str]] = {}
         for issue in qa.blocking:
             if issue.slide_id:
@@ -368,6 +424,9 @@ class RevisionLoop:
                     f"[{issue.category.value}] {issue.message}。{issue.suggestion}"
                 )
         trigger = "QA"
+        if not grouped:
+            grouped = dict(judge_requests or {})
+            trigger = "Judge"
         if not grouped:
             grouped = self._examiner_requests(examiner, deck.output_language)
             trigger = "Examiner"
@@ -391,14 +450,14 @@ class RevisionLoop:
         return grouped
 
     @staticmethod
-    def _better(qa, receipt, best_qa, best_receipt) -> bool:
+    def _better(qa, receipt, best_qa, best_receipt, *, allow_tie: bool = False) -> bool:
         score = (len(qa.blocking), len(getattr(receipt, "overflow_slides", [])), len(qa.issues))
         best = (
             len(best_qa.blocking),
             len(getattr(best_receipt, "overflow_slides", [])),
             len(best_qa.issues),
         )
-        return score <= best
+        return score < best or (allow_tie and score == best)
 
 
 def build_slide_reviser(offline: bool = False, *, language: str = "zh") -> SlideReviser:

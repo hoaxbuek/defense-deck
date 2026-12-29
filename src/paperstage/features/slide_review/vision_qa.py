@@ -28,7 +28,7 @@ from ...domain.models import (
 from ...language import is_english
 from ...llm.chat import ChatClient
 
-DEFAULT_MAX_SLIDES = 8
+DEFAULT_MAX_SLIDES = 20
 MAX_WIDTH = 1280
 MAX_ISSUES_PER_SLIDE = 4
 MAX_MESSAGE = 400
