@@ -3,9 +3,9 @@ import os
 from typing import Callable
 
 
-from ...llm.chat import request_chat
+from ...llm.chat import ChatClient
+from ..presets import append_prompt_presets, normalize_focus_prompt, normalize_style
 
-from ...llm.env import model_timeout
 from ...language import clip_text, detect_paper_language, is_english, require_english_prose
 from ...domain.models import (
     EvidenceIndex,
@@ -225,21 +225,26 @@ class OpenAICompatibleDirector:
         max_evidence: int = 120,
         complete: Callable[[str, str], str] | None = None,
         language: str = "zh",
+        style: str = "academic",
+        client: ChatClient | None = None,
+        focus_prompt: str | None = None,
     ) -> None:
-        self.model = model or os.getenv("LLM_MODEL", "")
-        self.api_key = api_key or os.getenv("LLM_API_KEY", "")
-        self.base_url = (
-            base_url or os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"
-        ).rstrip("/")
-        self.timeout = timeout or model_timeout()
+        self._client = client or ChatClient(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            complete=complete,
+        )
+        self.model = self._client.model
+        self.api_key = self._client.api_key
+        self.base_url = self._client.base_url
+        self.timeout = self._client.timeout
         self.max_evidence = max_evidence
         self.language = language
+        self.style = normalize_style(style)
+        self.focus_prompt = focus_prompt
         self._complete = complete
-        if complete is None:
-            if not self.model:
-                raise ValueError("缺少 LLM_MODEL")
-            if not self.api_key:
-                raise ValueError("缺少 LLM_API_KEY")
 
     def plan(
         self,
@@ -254,9 +259,16 @@ class OpenAICompatibleDirector:
             "你是论文答辩导演。根据证据索引设计答辩大纲。"
             "只使用给定的 evidence_id，不要编造论文内容。"
             "展示量化结果时，页面标题写明结果主题，并优先引用支撑该结论的原始表格证据。"
+            "证据中 has_visual_asset=true 表示该图/表已抽出可直接展示的原图图片；规划 figure 或 table 版式时，"
+            "务必把对应原图/原表证据的 evidence_id 放进该页 evidence_ids，不要给 table 版式只配纯文字证据。"
             "输出 6-12 页，每页有明确目标、单句核心结论和合理时长；"
             "所有页面时长总和不能超过目标时长。"
             "页面按答辩叙事顺序排列，证据不足时宁可少讲，不要虚构。"
+            "layout 可选 bullets、two_column、figure、table、summary、timeline；"
+            "timeline 只用于按时间或阶段展开的页面，例如研究脉络或技术演进。"
+            "版式节奏：相邻页面尽量使用不同版式；机制或优缺点对比用 two_column，"
+            "研究脉络与阶段演进用 timeline，总结页用 summary，避免整份都是 bullets。"
+            "summary 总结页用于收束核心判断与启示，保持 summary 版式，不要重复绑定前文已展示过的整张大表；"
             "只输出 JSON：{\"slides\": [{\"title\": \"...\", "
             "\"objective\": \"...\", \"key_message\": \"...\", "
             "\"evidence_ids\": [\"EV-001\"], \"duration_seconds\": 120, "
@@ -269,14 +281,22 @@ class OpenAICompatibleDirector:
             )
         else:
             system += "标题、目标和核心结论使用简体中文，即使证据来自英文论文。保留证据编号、专有名词与数据。"
-        user = json.dumps(
-            {
-                "audience": audience,
-                "duration_seconds": duration_seconds,
-                "evidence": self._payload(evidence),
-            },
-            ensure_ascii=False,
+        system = append_prompt_presets(
+            system,
+            stage="outline",
+            style=self.style,
+            language=self.language,
+            focus_prompt=self.focus_prompt,
         )
+        user_payload: dict = {
+            "audience": audience,
+            "duration_seconds": duration_seconds,
+            "evidence": self._payload(evidence),
+        }
+        focus = normalize_focus_prompt(self.focus_prompt)
+        if focus:
+            user_payload["focus_prompt"] = focus
+        user = json.dumps(user_payload, ensure_ascii=False)
 
         last_error = ""
         for _ in range(2):
@@ -298,21 +318,30 @@ class OpenAICompatibleDirector:
         raise ValueError(f"Director 生成大纲失败：{last_error}")
 
     def _chat(self, system: str, user: str) -> str:
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
-        return request_chat(self.base_url, self.api_key, self.timeout, self.model, messages)
+        return self._client.complete(system, user)
 
     def _payload(self, evidence: EvidenceIndex) -> list[dict]:
-        ordered = sorted(
-            evidence.items,
-            key=lambda item: (
-                _KIND_PRIORITY.get(item.kind, 99),
-                item.page or 0,
-                item.evidence_id,
-            ),
-        )[: self.max_evidence]
+        # 按证据类型轮询选样到 max_evidence：防止 method/result 数量多时把 figure/table 完全挤掉。
+        by_kind: dict = {}
+        for item in evidence.items:
+            by_kind.setdefault(item.kind, []).append(item)
+        for group in by_kind.values():
+            group.sort(key=lambda item: (item.page or 0, item.evidence_id))
+        kinds_order = sorted(by_kind, key=lambda kind: _KIND_PRIORITY.get(kind, 99))
+        ordered: list = []
+        round_index = 0
+        while len(ordered) < self.max_evidence:
+            added = False
+            for kind in kinds_order:
+                group = by_kind[kind]
+                if round_index < len(group):
+                    ordered.append(group[round_index])
+                    added = True
+                    if len(ordered) >= self.max_evidence:
+                        break
+            if not added:
+                break
+            round_index += 1
         return [
             {
                 "evidence_id": item.evidence_id,
@@ -323,16 +352,15 @@ class OpenAICompatibleDirector:
                 "text": (item.summary or item.quote)[:320],
                 "citation": item.citation,
                 "has_table_data": item.kind == EvidenceKind.TABLE and bool(item.table_rows),
+                "has_visual_asset": bool(item.asset_path),
+                "figure_label": item.figure_label,
             }
             for item in ordered
         ]
 
     @staticmethod
     def _json_object(text: str) -> dict:
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError(f"模型没有返回 JSON：{text[:120]}")
-        return json.loads(text[start : end + 1])
+        return ChatClient.json_object(text)
 
     def _parse(
         self,
@@ -381,7 +409,12 @@ class OpenAICompatibleDirector:
         return outline
 
 
-def build_director(offline: bool = False, language: str = "zh"):
+def build_director(
+    offline: bool = False,
+    language: str = "zh",
+    style: str = "academic",
+    focus_prompt: str | None = None,
+):
     if offline or not os.getenv("LLM_API_KEY") or not os.getenv("LLM_MODEL"):
         return HeuristicDirector(language=language)
-    return OpenAICompatibleDirector(language=language)
+    return OpenAICompatibleDirector(language=language, style=style, focus_prompt=focus_prompt)

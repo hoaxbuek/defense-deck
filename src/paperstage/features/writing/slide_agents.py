@@ -13,7 +13,7 @@ from ...language import bullet_limit, bullet_rule, clip_text, english_source_lab
 from ...domain.results import format_result_statement
 from ...rendering.charts import NativeChartPlanner
 from ...rendering.layouts import layout_id_for
-from .image_generator import ImageGenerator
+from .image_generator import ImageGenerator, diagram_prompt
 from ...domain.models import (
     DesignTokens,
     EvidenceIndex,
@@ -26,12 +26,14 @@ from ...domain.models import (
     ResultFact,
     ResultTable,
     SlideLayout,
+    TimelinePoint,
     SlideSpec,
     VisualKind,
     VisualSpec,
 )
 from .table_reader import TableReader
 from .checkpoint import WritingCheckpoint
+from ..presets import append_prompt_presets, append_visual_description_preset, normalize_focus_prompt, normalize_style
 from ...workflow.metrics import measure_agent
 
 
@@ -44,6 +46,23 @@ class TextResult:
     speaker_notes: str
     evidence_ids: list[str]
     claims: tuple[ResultClaim, ...] = ()
+    timeline: tuple[TimelinePoint, ...] = ()
+
+
+def parse_timeline(raw) -> tuple[TimelinePoint, ...]:
+    """解析模型给出的时间线；格式不合法时返回空元组，由调用方降级成要点页。"""
+    if not isinstance(raw, list) or not 2 <= len(raw) <= 5:
+        return ()
+    points = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return ()
+        label = str(item.get("label", "")).strip()
+        content = str(item.get("text", "")).strip()
+        if not label or not content:
+            return ()
+        points.append(TimelinePoint(label=label[:40], text=content[:120]))
+    return tuple(points)
 
 
 @dataclass(frozen=True)
@@ -61,6 +80,7 @@ class TableResult:
     rows: list[list[str]]
     result_table: ResultTable | None = None
     header_depth: int | None = None
+    warning: str | None = None
 
 
 _ROLE_RESULT_TYPES = {
@@ -69,11 +89,29 @@ _ROLE_RESULT_TYPES = {
     "table": TypeAdapter(TableResult | None),
 }
 
+DEFAULT_EVIDENCE_CHARS = 720
+_EVIDENCE_CHAR_LIMITS = {EvidenceKind.RESULT: 1200, EvidenceKind.TABLE: 1200}
+
+
+def evidence_payload_text(item: EvidenceItem, default_limit: int = DEFAULT_EVIDENCE_CHARS) -> str:
+    """证据文本按类别放宽截断：结果与表格数据是论证核心，不与叙述文本同限。"""
+    limit = _EVIDENCE_CHAR_LIMITS.get(item.kind, default_limit)
+    return (item.summary or item.quote)[:limit]
+
 
 class TextSlideAgent:
-    def __init__(self, chat: ChatClient, language: str = "zh") -> None:
+    def __init__(
+        self,
+        chat: ChatClient,
+        language: str = "zh",
+        *,
+        style: str = "academic",
+        focus_prompt: str | None = None,
+    ) -> None:
         self.chat = chat
         self.language = language
+        self.style = normalize_style(style)
+        self.focus_prompt = focus_prompt
 
     def plan(
         self,
@@ -92,16 +130,25 @@ class TextSlideAgent:
                 "evidence_id": item.evidence_id,
                 "kind": item.kind.value,
                 "section": item.section,
-                "text": (item.summary or item.quote)[:360],
+                "text": evidence_payload_text(item),
                 "citation": item.citation,
             }
             for item in allowed_items
         ]
         system = (
-            "你是 Slide Text Agent，只负责当前页的文字。"
+            "你是论文答辩的 Slide Text Agent，读者是答辩委员会。"
             "标题沿用大纲当前页的 title，不要改写；根据整份叙事摘要、"
             "当前页目标和证据写核心结论、要点和演讲备注。"
+            "先想清楚这一页要让评委记住什么：核心结论直接给判断，"
+            "不要写“本文提出了”“实验表明效果良好”这类空话；"
+            "每条要点以结论开头，用证据里的数据或事实支撑，并用自己的话改写——"
+            "除术语、方法名和数值外，连续表述不得照抄论文原文。"
+            "好要点的风格示例（数字仅为格式示例，禁止照抄）："
+            "“多粒度索引把召回率从 71% 提到 79%，代价是索引体积增加 18%”；"
+            "坏示例：“实验结果表明所提方法取得了较好的效果”。"
             "不要生成视觉对象，不要编造论文没有的事实。"
+            "引用分组实验表格（如按训练设置、数据规模或超参分组的表格）时，必须写明对应分组前提，"
+            "不得省略分组条件直接宣称“超越所有先前方法”或普遍最优。"
             f"{bullet_rule(self.language)}. {notes_rule(self.language)}."
             "只输出 JSON："
             '{"slide": {"slide_id": "...", "title": "...", '
@@ -109,19 +156,46 @@ class TextSlideAgent:
             '"speaker_notes": "...", "evidence_ids": ["EV-001"]}}。'
         )
         if is_english(self.language):
-            system += " Write the key message, bullets and speaker notes in English."
+            system += (
+                " Write every key_message, bullet and speaker_notes in English, never in Chinese"
+                " (method names, terms and numbers keep their original form). Ignore the language"
+                " of these instructions and the Chinese examples above; output only English prose. "
+                "Lead each bullet with its takeaway, support it with the evidence's data, and paraphrase"
+                " in your own words—never copy long stretches of the source text."
+                " When citing grouped experiment tables (settings, data-size or hyperparameter groups), "
+                "state the group premise and never omit it to claim beating all prior methods overall."
+            )
         else:
             system += "核心结论、要点和演讲备注使用简体中文，保留原文中的术语和数据。"
+        if slide.layout == SlideLayout.TIMELINE:
+            system += (
+                " 当前页是时间线页：必须额外给出 timeline（2-5 个时间点，按时间先后排列），"
+                '每个时间点写成 {"label": "时间或阶段，不超过 40 字", '
+                '"text": "这一阶段发生了什么，不超过 120 字"}；'
+                "时间点只能来自给定证据，不得编造年份或阶段。"
+            )
+        system = append_prompt_presets(
+            system,
+            stage="writer",
+            style=self.style,
+            language=self.language,
+            focus_prompt=self.focus_prompt,
+        )
         user = {
             "narrative": narrative,
             "design": design.model_dump(mode="json"),
             "slide": slide.model_dump(mode="json"),
             "evidence": payload,
         }
+        focus = normalize_focus_prompt(self.focus_prompt)
+        if focus:
+            user["focus_prompt"] = focus
+        base_user = _json(user)
         last_error = ""
         for _ in range(2):
+            prompt = base_user if not last_error else f"{base_user}\n上次输出不合格：{last_error}\n请只输出修正后的 JSON。"
             try:
-                content = self.chat.complete(system, _json(user))
+                content = self.chat.complete(system, prompt)
                 return self._parse(content, slide, allowed_items, self.language)
             except Exception as exc:
                 last_error = str(exc)
@@ -145,9 +219,14 @@ class TextSlideAgent:
             "slide": slide.model_dump(mode="json"),
             "result_table": result.model_dump(mode="json"),
         }
+        last_error = ""
         for _ in range(2):
+            attempt_payload = dict(payload)
+            if last_error:
+                # 错误原因放进 JSON 字段，保持 user 整体仍是合法 JSON（外部 mock/网关按 JSON 解析不会炸）。
+                attempt_payload["previous_error"] = last_error
             try:
-                raw = ChatClient.json_object(self.chat.complete(system, _json(payload)))
+                raw = ChatClient.json_object(self.chat.complete(system, _json(attempt_payload)))
                 claims = raw.get("claims")
                 commentary = raw.get("commentary", "")
                 if not isinstance(claims, list) or not 1 <= len(claims) <= 3:
@@ -160,10 +239,9 @@ class TextSlideAgent:
                 selected = tuple(ResultClaim.model_validate(claim) for claim in claims)
                 require_english_prose(self.language, commentary)
                 return _result_text(slide, result, selected, clip_text(commentary.strip(), 120), language=self.language)
-            except (ValueError, TypeError):
+            except Exception as exc:
+                last_error = str(exc)
                 continue
-            except Exception:
-                break
         return _result_text(slide, result, language=self.language)
 
     @staticmethod
@@ -199,6 +277,11 @@ class TextSlideAgent:
             raise ValueError("speaker_notes 不能为空")
         key_message = str(raw.get("key_message") or slide.key_message).strip()
         require_english_prose(language, key_message, speaker_notes, *clean_bullets)
+        timeline = (
+            parse_timeline(raw.get("timeline"))
+            if slide.layout == SlideLayout.TIMELINE
+            else ()
+        )
         return TextResult(
             slide_id=slide.slide_id,
             title=str(raw.get("title") or slide.title).strip(),
@@ -206,6 +289,7 @@ class TextSlideAgent:
             bullets=clean_bullets,
             speaker_notes=speaker_notes,
             evidence_ids=evidence_ids,
+            timeline=timeline,
         )
 
 
@@ -296,22 +380,25 @@ class VisualSlideAgent:
         )
         if is_english(self.language):
             system += " Write the visual description in English."
+        system = append_visual_description_preset(system, language=self.language)
         user = {
             "slide": slide.model_dump(mode="json"),
             "evidence": [
                 {
                     "evidence_id": item.evidence_id,
                     "kind": item.kind.value,
-                    "text": (item.summary or item.quote)[:360],
+                    "text": evidence_payload_text(item),
                 }
                 for item in items
             ],
             "design": design.model_dump(mode="json"),
         }
+        base_user = _json(user)
         last_error = ""
         for _ in range(2):
+            prompt = base_user if not last_error else f"{base_user}\n上次输出不合格：{last_error}\n请只输出修正后的 JSON。"
             try:
-                content = self.chat.complete(system, _json(user))
+                content = self.chat.complete(system, prompt)
                 data = ChatClient.json_object(content)
                 raw = data.get("visual")
                 if raw is None:
@@ -332,6 +419,49 @@ class VisualSlideAgent:
                 if not description:
                     raise ValueError("visual.description 不能为空")
                 require_english_prose(self.language, description)
+                source_item = next(item for item in items if item.evidence_id == evidence_id)
+                if kind == VisualKind.FIGURE.value:
+                    figure_item = (
+                        source_item if source_item.asset_path
+                        else next((item for item in items if item.asset_path), None)
+                    )
+                    if figure_item is None:
+                        # 模型点了 figure 但本页证据没有任何原图，退回文字要点而不是留空占位框。
+                        return VisualResult(slide.slide_id, None)
+                    return VisualResult(
+                        slide.slide_id,
+                        VisualSpec(
+                            kind=VisualKind.FIGURE,
+                            description=description,
+                            evidence_id=figure_item.evidence_id,
+                            asset_path=figure_item.asset_path,
+                        ),
+                    )
+                if kind == VisualKind.CHART.value:
+                    table_item = (
+                        source_item if source_item.table_rows
+                        else next((item for item in items if item.table_rows), None)
+                    )
+                    chart = (
+                        NativeChartPlanner.plan(
+                            slide.title, table_item.table_rows, table_item.evidence_id,
+                            header_depth=table_item.table_header_rows, language=self.language,
+                            require_result_page=False,
+                        )
+                        if table_item is not None else None
+                    )
+                    if chart is not None:
+                        return VisualResult(
+                            slide.slide_id,
+                            VisualSpec(
+                                kind=VisualKind.CHART,
+                                description=description,
+                                evidence_id=table_item.evidence_id,
+                                table_rows=table_item.table_rows,
+                                table_header_rows=table_item.table_header_rows,
+                                chart=chart,
+                            ),
+                        )
                 visual = VisualSpec(
                     kind=kind,
                     description=description,
@@ -359,13 +489,7 @@ class VisualSlideAgent:
         ):
             return visual
         path = Path(asset_dir) / "generated" / f"{slide.slide_id}.png"
-        prompt = (
-            f"用于论文答辩 PPT 的概念插图，页面主题：{slide.title}。"
-            f"内容：{visual.description}。"
-            "风格干净、克制、适合学术投影，蓝绿色和暖灰色，"
-            "不要出现文字、水印、logo，16:9 横版。"
-        )
-        generated = self.image_generator.generate(prompt, path)
+        generated = self.image_generator.generate(diagram_prompt(), path)
         return visual.model_copy(update={"asset_path": str(generated)})
 
 
@@ -388,8 +512,34 @@ class TableSlideAgent:
             return None
         rows = table.table_rows
         if not rows and self.reader is not None and table.asset_path:
-            rows = self.reader.read(table.asset_path)
+            try:
+                rows = self.reader.read(table.asset_path)
+            except (ValueError, OSError) as exc:
+                warning = (
+                    f"Editable table transcription failed; the original table image is preserved. {exc}"
+                    if is_english(self.language)
+                    else f"可编辑表格转录失败，已保留原表图片。{exc}"
+                )
+                return TableResult(
+                    slide_id=slide.slide_id,
+                    evidence_id=table.evidence_id,
+                    description=table.summary or table.quote,
+                    asset_path=table.asset_path,
+                    rows=[],
+                    header_depth=table.table_header_rows,
+                    warning=warning,
+                )
         if not rows:
+            if table.asset_path:
+                # 未开启表格 OCR 时直接用论文原表截图，不调用视觉模型也不往备注写转录失败告警。
+                return TableResult(
+                    slide_id=slide.slide_id,
+                    evidence_id=table.evidence_id,
+                    description=table.summary or table.quote,
+                    asset_path=table.asset_path,
+                    rows=[],
+                    header_depth=table.table_header_rows,
+                )
             return None
         return self.from_rows(slide, table, rows, language=self.language)
 
@@ -413,6 +563,22 @@ class TableSlideAgent:
         )
 
 
+def visual_is_renderable(visual: VisualSpec | None) -> bool:
+    return bool(visual and (visual.chart or visual.table_rows or visual.asset_path))
+
+
+def source_labels(items: list[EvidenceItem], language: str = "zh") -> list[str]:
+    """页脚出处标签：标出内容出自本论文的哪张图/表/页，而不是正文里引用他人文献的编号角标。"""
+    english = is_english(language)
+    labels: list[str] = []
+    for item in items:
+        raw = item.figure_label or item.locator or (f"p.{item.page}" if item.page else item.evidence_id)
+        label = str(english_source_label(raw) if english else raw).strip()
+        if label and label not in labels:
+            labels.append(label)
+    return labels[:4]
+
+
 class SlideAssembler:
     @staticmethod
     def assemble(
@@ -424,13 +590,39 @@ class SlideAssembler:
         layouts: list[LayoutSpec],
         *,
         language: str = "zh",
+        used_table_evidence_ids: set[str] | None = None,
     ) -> SlideSpec:
         evidence_ids = list(text.evidence_ids)
         visual_spec = None
         layout = slide.layout
+        speaker_notes = text.speaker_notes
         if text.claims and not (table and table.result_table):
             raise ValueError(f"{slide.slide_id} 缺少已引用的结果表")
-        if table:
+        used_tables = used_table_evidence_ids or set()
+        skip_table = table is not None and (
+            slide.layout == SlideLayout.SUMMARY
+            or (table.evidence_id in used_tables and not text.claims)
+        )
+        bind_table = None if skip_table else table
+        if slide.layout == SlideLayout.SUMMARY and table and table.result_table:
+            # 总结页即便有结果论断也照常校验数值来源，但不把表格画上去。
+            for claim in text.claims:
+                table.result_table.resolve(claim)
+        if bind_table and not bind_table.rows:
+            if table.asset_path:
+                visual_spec = VisualSpec(
+                    kind=VisualKind.FIGURE,
+                    description=table.description,
+                    evidence_id=table.evidence_id,
+                    asset_path=table.asset_path,
+                )
+                layout = SlideLayout.FIGURE
+                if table.evidence_id not in evidence_ids:
+                    evidence_ids.append(table.evidence_id)
+            if table.warning:
+                speaker_notes = f"{speaker_notes}\n\n{table.warning}"
+        elif bind_table:
+            table = bind_table
             result = table.result_table
             if result:
                 if (
@@ -467,23 +659,29 @@ class SlideAssembler:
                     table_header_rows=table.header_depth,
                 )
                 layout = SlideLayout.TABLE
-        elif visual and visual.visual:
+        elif visual and visual.visual and slide.layout != SlideLayout.SUMMARY:
             visual_spec = visual.visual
-            layout = SlideLayout.FIGURE
+            if visual_is_renderable(visual_spec):
+                layout = SlideLayout.FIGURE
         if visual_spec and visual_spec.kind == VisualKind.DIAGRAM:
             visual_spec = visual_spec.model_copy(
                 update={"description": _shorten_caption(visual_spec.description)}
             )
+        if layout == SlideLayout.TIMELINE and not text.timeline:
+            layout = SlideLayout.BULLETS
+        if layout in (SlideLayout.FIGURE, SlideLayout.TABLE) and not visual_is_renderable(visual_spec):
+            layout = SlideLayout.BULLETS
         return SlideSpec(
             slide_id=slide.slide_id,
             title=slide.title,
             key_message=text.key_message,
             bullets=text.bullets,
             visual=visual_spec,
-            speaker_notes=text.speaker_notes,
+            speaker_notes=speaker_notes,
             evidence_ids=evidence_ids,
-            citation_labels=_citations(evidence.require(evidence_ids)),
+            citation_labels=source_labels(evidence.require(evidence_ids), language),
             result_claims=text.claims,
+            timeline=text.timeline,
             layout=layout,
             layout_id=layout_id_for(layout, layouts),
         )
@@ -571,6 +769,8 @@ class SpecialistSlideWriter:
                 for client in (text_chat, visual_chat, reader, image_generator)
             ],
             "generate_images": self.visual_agent.generate_images,
+            "style": getattr(self.text_agent, "style", "academic"),
+            "focus_prompt": normalize_focus_prompt(getattr(self.text_agent, "focus_prompt", None)),
             **({"language": self.language} if is_english(self.language) else {}),
             "image_size": getattr(image_generator, "size", None),
         })
@@ -606,6 +806,9 @@ class SpecialistSlideWriter:
                 for item in items
             )
             tasks[(slide.slide_id, "text")] = slide
+            if slide.layout == SlideLayout.SUMMARY:
+                # 总结页只收束要点，不调度表格/视觉任务去重复展示前页大表。
+                continue
             if has_table:
                 tasks[(slide.slide_id, "table")] = slide
                 if NativeChartPlanner.is_result_page(slide.title, language=self.language):
@@ -623,10 +826,8 @@ class SpecialistSlideWriter:
         results = _restore_role_results(checkpoint, tasks)
         for slide_id in dependent_text:
             key = (slide_id, "table")
-            if key in results:
-                saved = results[key]
-                if saved is None:
-                    continue
+            saved = results.get(key)
+            if saved is not None and saved.rows:
                 # 用原始行复核旧检查点，保留已完成的 OCR 和其他页面。
                 current = TableSlideAgent.from_rows(tasks[key], evidence.get(saved.evidence_id), saved.rows,
                                                     language=self.language)
@@ -683,14 +884,20 @@ class SpecialistSlideWriter:
                 details += f"。已保存 {len(results)}/{len(tasks)} 个角色任务，继续生成可从失败处恢复。"
             raise ValueError(details) from next(iter(failures.values()))
 
-        return [
-            SlideAssembler.assemble(
+        assembled: list[SlideSpec] = []
+        used_table_evidence: set[str] = set()
+        for slide in outline.slides:
+            spec = SlideAssembler.assemble(
                 slide, evidence, results[(slide.slide_id, "text")],
                 results.get((slide.slide_id, "visual")), results.get((slide.slide_id, "table")),
                 layouts, language=self.language,
+                used_table_evidence_ids=used_table_evidence if slide.layout == SlideLayout.SUMMARY else None,
             )
-            for slide in outline.slides
-        ]
+            table_result = results.get((slide.slide_id, "table"))
+            if spec.visual is not None and table_result is not None and spec.visual.evidence_id == table_result.evidence_id:
+                used_table_evidence.add(table_result.evidence_id)
+            assembled.append(spec)
+        return assembled
 
     def _run_role(
         self,
@@ -799,7 +1006,8 @@ def _json(value: object) -> str:
 def _citations(items: list[EvidenceItem]) -> list[str]:
     labels: list[str] = []
     for item in items:
-        for label in item.citation.replace("，", ",").split(","):
+        raw = item.citation.replace("，", ",")
+        for label in re.split(r",\s*(?![^\[\(]*[\]\)])", raw):
             label = label.strip()
             if label and label not in labels:
                 labels.append(label)

@@ -5,6 +5,9 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 
+COVER_SLIDE_ID = "S00"
+
+
 class EvidenceKind(str, Enum):
     BACKGROUND = "background"
     PROBLEM = "problem"
@@ -76,6 +79,7 @@ class SlotKind(str, Enum):
     IMAGE = "image"
     CHART = "chart"
     TABLE = "table"
+    TIMELINE = "timeline"
     FOOTER = "footer"
 
 
@@ -252,7 +256,62 @@ class VisualSpec(BaseModel):
     result_table: ResultTable | None = None
 
 
+THEME_PRESETS: dict[str, dict[str, str]] = {
+    # academic 是默认主题，配色完全保持原样（这里不覆盖任何字段）
+    "academic": {},
+    # 深蓝经典（主色更深的学院蓝 + 金棕点缀）
+    "navy": {
+        "primary_color": "#14345B",
+        "secondary_color": "#2B5B84",
+        "accent_color": "#B08D57",
+        "text_color": "#1E293B",
+        "muted_text_color": "#64748B",
+    },
+    # 深红院系风（院系深红 + 暗金点缀）
+    "crimson": {
+        "primary_color": "#7A1F2B",
+        "secondary_color": "#A6414E",
+        "accent_color": "#B07D2B",
+        "text_color": "#27272A",
+        "muted_text_color": "#71717A",
+    },
+    # 极简墨绿（墨绿 + 暖橙点缀）
+    "forest": {
+        "primary_color": "#1E4D3B",
+        "secondary_color": "#3B7A5E",
+        "accent_color": "#C26D2D",
+        "text_color": "#1F2937",
+        "muted_text_color": "#6B7280",
+    },
+    # 深灰商务（深灰蓝 + 砖橙点缀）
+    "slate": {
+        "primary_color": "#334155",
+        "secondary_color": "#64748B",
+        "accent_color": "#C05621",
+        "text_color": "#1E293B",
+        "muted_text_color": "#64748B",
+    },
+}
+
+
 class DesignTokens(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def _apply_theme_preset(cls, data):
+        if isinstance(data, dict):
+            name = str(data.get("theme_name", "academic")).strip().lower()
+            preset = THEME_PRESETS.get(name)
+            if preset:
+                merged = dict(preset)
+                merged.update(data)
+                merged["theme_name"] = data.get("theme_name", name)
+                return merged
+        return data
+
+    @classmethod
+    def for_theme(cls, name: str, **overrides) -> "DesignTokens":
+        """按预设名生成主题；显式传入的字段优先于预设。"""
+        return cls(theme_name=name, **overrides)
     theme_name: str = "academic"
     primary_color: str = Field(default="#1F4E79", pattern=r"^#[0-9A-Fa-f]{6}$")
     secondary_color: str = Field(default="#2E75B6", pattern=r"^#[0-9A-Fa-f]{6}$")
@@ -267,7 +326,7 @@ class DesignTokens(BaseModel):
     caption_size_pt: float = Field(default=12, gt=0)
     margin_pt: float = Field(default=40, ge=0)
     gutter_pt: float = Field(default=16, ge=0)
-    corner_radius_pt: float = Field(default=0, ge=0)
+    corner_radius_pt: float = Field(default=6, ge=0)
     line_spacing: float = Field(default=1.2, gt=0)
     slide_width_pt: float = Field(default=960, gt=0)
     slide_height_pt: float = Field(default=540, gt=0)
@@ -367,6 +426,11 @@ class RenderReceipt(BaseModel):
         return [page.slide_id for page in self.slides if page.part == 1]
 
     @property
+    def deck_slide_ids(self) -> list[str]:
+        """回执中属于 Deck 单页的页面 ID，不含渲染器自动插入的封面。"""
+        return [page.slide_id for page in self.slides if page.part == 1 and page.slide_id != COVER_SLIDE_ID]
+
+    @property
     def overflow_slides(self) -> list[SlideReceipt]:
         return [slide for slide in self.slides if slide.overflow]
 
@@ -375,6 +439,11 @@ class RenderReceipt(BaseModel):
         return not self.overflow_slides and not any(
             slide.errors for slide in self.slides
         )
+
+
+class TimelinePoint(BaseModel, frozen=True):
+    label: str = Field(min_length=1, max_length=40)
+    text: str = Field(min_length=1, max_length=120)
 
 
 class SlideSpec(BaseModel):
@@ -389,6 +458,7 @@ class SlideSpec(BaseModel):
     layout: SlideLayout = SlideLayout.BULLETS
     layout_id: str | None = None
     result_claims: tuple[ResultClaim, ...] = ()
+    timeline: tuple[TimelinePoint, ...] = ()
 
 
 class DeckSpec(BaseModel):
@@ -441,6 +511,50 @@ class QAIssue(BaseModel):
     suggestion: str = ""
     page_number: int | None = Field(default=None, ge=1)
     table_cells: list[TableCellLocation] = Field(default_factory=list)
+    origin: str = Field(default="qa", max_length=32)
+
+
+class ClaimAuditItem(BaseModel):
+    claim_id: str = Field(min_length=1, max_length=40)
+    slide_id: str = Field(min_length=1, max_length=20)
+    text: str = Field(min_length=1, max_length=1000)
+    verdict: Literal["supported", "partial", "unsupported", "contradicted", "unverified"]
+    evidence_ids: list[str] = Field(default_factory=list)
+    reason: str = Field(default="", max_length=500)
+    numeric_unsupported: list[str] = Field(default_factory=list)
+    numeric_uncited: list[str] = Field(default_factory=list)
+    origin: Literal["deterministic", "model"] = "deterministic"
+
+
+class ClaimAuditReport(BaseModel):
+    deck_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    created_at: str
+    mode: Literal["deterministic", "model", "hybrid"]
+    complete: bool
+    strict: bool = False
+    claims: list[ClaimAuditItem] = Field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        blocking = {"contradicted", "unsupported", "partial"}
+        if self.strict:
+            blocking.add("unverified")
+        return all(item.verdict not in blocking for item in self.claims)
+
+    def summary(self) -> dict:
+        counts = {name: 0 for name in ("supported", "partial", "unsupported", "contradicted", "unverified")}
+        for item in self.claims:
+            counts[item.verdict] += 1
+        return {
+            "deck_sha256": self.deck_sha256,
+            "created_at": self.created_at,
+            "mode": self.mode,
+            "complete": self.complete,
+            "strict": self.strict,
+            "total_claims": len(self.claims),
+            "passed": self.passed,
+            "counts": counts,
+        }
 
 
 class QAReport(BaseModel):
@@ -528,6 +642,7 @@ class DeckProject(BaseModel):
     outline: Outline | None = None
     deck: DeckSpec | None = None
     qa: QAReport | None = None
+    claim_audit: ClaimAuditReport | None = None
     examiner: ExaminerReport | None = None
     render: RenderReceipt | None = None
     revisions: list[RevisionRecord] = Field(default_factory=list)
@@ -587,6 +702,6 @@ class DeckProject(BaseModel):
             self.deck.validate_evidence(self.evidence)
         if self.deck and self.render:
             expected = [slide.slide_id for slide in self.deck.slides]
-            actual = self.render.logical_slide_ids
+            actual = self.render.deck_slide_ids
             if actual != expected:
                 raise ValueError("渲染回执必须与单页顺序一致")

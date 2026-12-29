@@ -1,12 +1,16 @@
 """模板填充渲染器：占位符/token 填充、删多余页、页数不足报错、命令行接线。"""
 
 import sys
+from pathlib import Path
 
 import pytest
+from PIL import Image
 from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Inches
 
 from paperstage.app import cli
+from paperstage.domain.models import ChartSeries, ChartSpec, VisualKind, VisualSpec
 from paperstage.fixtures.demo import build_demo_project
 from paperstage.rendering.template import TemplateFillerRenderer, _fill_values
 
@@ -240,3 +244,133 @@ class TestCli:
 
         assert excinfo.value.code == 2
 
+
+
+def _template_with_asset_token(path, count: int, *, shared: bool = False):
+    presentation = Presentation()
+    layout = presentation.slide_layouts[6]
+    for _ in range(count):
+        slide = presentation.slides.add_slide(layout)
+        title = slide.shapes.add_textbox(Inches(0.5), Inches(0.3), Inches(8), Inches(0.8))
+        title.text_frame.text = "{{title}}"
+        asset = slide.shapes.add_textbox(Inches(0.5), Inches(1.5), Inches(8), Inches(4))
+        asset.text_frame.text = "{{asset}} {{key_message}}" if shared else "{{asset}}"
+    xml_slides = presentation.slides._sldIdLst
+    for slide_id in list(xml_slides)[:-count]:
+        xml_slides.remove(slide_id)
+    presentation.save(path)
+    return path
+
+
+def _deck_with_visual(visual):
+    deck = _deck().model_copy(deep=True)
+    deck.slides[0].visual = visual
+    return deck
+
+
+class _FakeImageGenerator:
+    def __init__(self):
+        self.prompts = []
+
+    def generate(self, prompt, output_path):
+        self.prompts.append(prompt)
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (640, 360), "#1F4E79").save(path)
+        return path
+
+
+class TestVisuals:
+    def test_inserts_native_chart(self, tmp_path):
+        template = _template_with_asset_token(tmp_path / "template.pptx", 3)
+        deck = _deck_with_visual(VisualSpec(
+            kind=VisualKind.CHART,
+            description="BLEU 对比",
+            chart=ChartSpec(
+                chart_type="column",
+                title="主实验结果",
+                categories=["Base", "Ours"],
+                series=[ChartSeries(name="BLEU", values=[24.6, 28.4])],
+            ),
+        ))
+
+        receipt = TemplateFillerRenderer(template).render(deck, tmp_path / "out")
+
+        assert receipt.slides[0].visuals == ["native-chart"]
+        assert receipt.slides[0].warnings == []
+        presentation = Presentation(receipt.pptx_path)
+        assert any(shape.has_chart for shape in presentation.slides[0].shapes)
+
+    def test_inserts_native_table(self, tmp_path):
+        template = _template_with_asset_token(tmp_path / "template.pptx", 3)
+        deck = _deck_with_visual(VisualSpec(
+            kind=VisualKind.TABLE,
+            description="表 1",
+            table_rows=[["方法", "准确率"], ["A", "90"], ["B", "92"]],
+        ))
+
+        receipt = TemplateFillerRenderer(template).render(deck, tmp_path / "out")
+
+        assert receipt.slides[0].visuals == ["native-table"]
+        presentation = Presentation(receipt.pptx_path)
+        table = next(shape.table for shape in presentation.slides[0].shapes if shape.has_table)
+        assert table.cell(2, 1).text == "92"
+
+    def test_inserts_existing_image_asset(self, tmp_path):
+        template = _template_with_asset_token(tmp_path / "template.pptx", 3)
+        asset = tmp_path / "figure.png"
+        Image.new("RGB", (800, 600), "#2E75B6").save(asset)
+        deck = _deck_with_visual(VisualSpec(
+            kind=VisualKind.FIGURE, description="图 1", asset_path=str(asset)
+        ))
+
+        receipt = TemplateFillerRenderer(template).render(deck, tmp_path / "out")
+
+        assert receipt.slides[0].visuals == [str(asset.resolve())]
+        presentation = Presentation(receipt.pptx_path)
+        assert any(shape.shape_type == MSO_SHAPE_TYPE.PICTURE for shape in presentation.slides[0].shapes)
+
+    def test_generates_diagram_when_image_model_is_available(self, tmp_path):
+        template = _template_with_asset_token(tmp_path / "template.pptx", 3)
+        generator = _FakeImageGenerator()
+        deck = _deck_with_visual(VisualSpec(kind=VisualKind.DIAGRAM, description="三层协作结构"))
+        deck.slides[0].bullets = ["主管拆分任务", "执行专注子任务", "审核独立验收"]
+
+        receipt = TemplateFillerRenderer(
+            template, image_generator=generator, asset_dir=tmp_path / "assets"
+        ).render(deck, tmp_path / "out")
+
+        generated = tmp_path / "assets" / "generated" / "S01.png"
+        assert generated.is_file()
+        assert receipt.slides[0].visuals == [str(generated.resolve())]
+        # 提示词刻意不带页面描述：图像模型会把描述里的词画成伪汉字标签
+        assert "三层协作结构" not in generator.prompts[0]
+        assert "3 个圆角方块" in generator.prompts[0]
+        assert "下方 40%" in generator.prompts[0]
+
+        overlays = receipt.slides[0].text_frames
+        assert [frame.slot_name for frame in overlays] == ["overlay-1", "overlay-2", "overlay-3"]
+        assert [frame.text for frame in overlays] == deck.slides[0].bullets
+        assert not any(frame.overflow for frame in overlays)
+
+    def test_placeholder_when_visual_has_nothing_to_insert(self, tmp_path):
+        template = _template_with_asset_token(tmp_path / "template.pptx", 3)
+        deck = _deck_with_visual(None)
+
+        receipt = TemplateFillerRenderer(template).render(deck, tmp_path / "out")
+
+        assert receipt.slides[0].visuals == []
+        assert receipt.slides[0].warnings == ["S01 的模板视觉槽位没有可插入的视觉对象"]
+
+    def test_asset_token_sharing_a_frame_is_skipped_with_warning(self, tmp_path):
+        template = _template_with_asset_token(tmp_path / "template.pptx", 3, shared=True)
+        deck = _deck_with_visual(VisualSpec(
+            kind=VisualKind.FIGURE, description="图 1", asset_path=str(tmp_path / "missing.png")
+        ))
+
+        receipt = TemplateFillerRenderer(template).render(deck, tmp_path / "out")
+
+        assert receipt.slides[0].visuals == []
+        assert "共用一个文本框" in receipt.slides[0].warnings[0]
+        presentation = Presentation(receipt.pptx_path)
+        assert "{{asset}}" not in presentation.slides[0].shapes[1].text_frame.text

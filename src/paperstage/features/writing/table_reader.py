@@ -5,9 +5,7 @@ from pathlib import Path
 from typing import Callable
 
 
-from ...llm.chat import request_chat
-
-from ...llm.env import model_timeout
+from ...llm.chat import ChatClient
 from ...domain.models import EvidenceItem, EvidenceIndex, EvidenceKind
 
 
@@ -19,25 +17,35 @@ class TableReader:
         base_url: str | None = None,
         timeout: float | None = None,
         complete: Callable[[str, str], str] | None = None,
+        client: ChatClient | None = None,
     ) -> None:
-        self.model = (
-            model
-            or os.getenv("LLM_VISION_MODEL")
-            or os.getenv("LOL_VISION_MODEL")
-            or os.getenv("LLM_MODEL")
-            or ""
-        )
-        self.api_key = api_key or os.getenv("LLM_API_KEY", "")
-        self.base_url = (
-            base_url or os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"
-        ).rstrip("/")
-        self.timeout = timeout or model_timeout()
-        self._complete = complete
-        if complete is None:
-            if not self.model:
+        vision_model = model or os.getenv("LLM_VISION_MODEL") or os.getenv("LLM_MODEL") or ""
+        if client is not None:
+            self._client = client
+        elif complete is not None:
+            self._client = ChatClient(
+                model=vision_model,
+                vision_model=vision_model,
+                api_key=api_key,
+                base_url=base_url,
+                timeout=timeout,
+                complete=complete,
+            )
+        else:
+            if not vision_model:
                 raise ValueError("缺少 LLM_VISION_MODEL 或 LLM_MODEL")
-            if not self.api_key:
-                raise ValueError("缺少 LLM_API_KEY")
+            self._client = ChatClient(
+                model=vision_model,
+                vision_model=vision_model,
+                api_key=api_key,
+                base_url=base_url,
+                timeout=timeout,
+            )
+        self.model = self._client.vision_model
+        self.api_key = self._client.api_key
+        self.base_url = self._client.base_url
+        self.timeout = self._client.timeout
+        self._complete = complete
 
     def read(self, image_path: Path) -> list[list[str]]:
         path = Path(image_path)
@@ -53,41 +61,27 @@ class TableReader:
         )
         last_error = ""
         for _ in range(2):
+            attempt_prompt = prompt if not last_error else f"{prompt}\n上次输出不合格：{last_error}\n请只输出修正后的 JSON。"
             try:
                 if self._complete:
-                    content = self._complete(prompt, str(path))
+                    content = self._complete(attempt_prompt, str(path))
                 else:
-                    content = self._chat(prompt, f"data:{mime};base64,{encoded}")
+                    content = self._chat(attempt_prompt, f"data:{mime};base64,{encoded}")
                 return self._parse(content)
             except Exception as exc:
                 last_error = str(exc)
         raise ValueError(f"表格转录失败 {path.name}：{last_error}")
 
     def _chat(self, prompt: str, data_url: str) -> str:
-        messages = [
-            {
-                "role": "system",
-                "content": "你是论文表格转录器，只输出严格 JSON。",
-            },
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": data_url},
-                    },
-                ],
-            },
-        ]
-        return request_chat(self.base_url, self.api_key, self.timeout, self.model, messages)
+        return self._client.complete_vision(
+            "你是论文表格转录器，只输出严格 JSON。",
+            prompt,
+            data_url,
+        )
 
     @staticmethod
     def _parse(content: str) -> list[list[str]]:
-        start, end = content.find("{"), content.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError(f"模型没有返回 JSON：{content[:120]}")
-        data = json.loads(content[start : end + 1])
+        data = ChatClient.json_object(content)
         raw_rows = data.get("rows")
         if not isinstance(raw_rows, list):
             raise ValueError("rows 必须是数组")

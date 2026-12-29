@@ -2,6 +2,7 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
+from ...workflow.fencing import check_write_guard
 from ...workflow.store import ProjectStore, write_json_atomic
 
 CHECKPOINT_VERSION = 2
@@ -44,4 +45,5 @@ class WritingCheckpoint:
         })
 
     def finish(self) -> None:
+        check_write_guard()
         self.path.unlink(missing_ok=True)

@@ -6,6 +6,8 @@ from paperstage.fixtures.demo import build_demo_project
 from paperstage.rendering.layouts import academic_layouts
 from paperstage.domain.models import (
     DesignTokens,
+    SlideLayout,
+    TimelinePoint,
     EvidenceIndex,
     EvidenceItem,
     EvidenceKind,
@@ -17,6 +19,7 @@ from paperstage.domain.models import (
     VisualSpec,
 )
 from paperstage.features.writing.slide_agents import (
+    parse_timeline,
     SlideAssembler,
     HeuristicTextAgent,
     SpecialistSlideWriter,
@@ -221,6 +224,51 @@ def test_table_agent_uses_existing_rows() -> None:
 
     assert result is not None
     assert result.rows[1][1] == "28.4"
+
+
+def test_table_agent_preserves_original_image_when_transcription_fails() -> None:
+    class BrokenReader:
+        def read(self, path):
+            raise ValueError("invalid rows")
+
+    evidence = EvidenceIndex(
+        paper=PaperMeta(title="测试"),
+        items=[EvidenceItem(
+            evidence_id="EV-001",
+            kind=EvidenceKind.TABLE,
+            section="实验",
+            quote="原始结果表",
+            asset_path="table.png",
+        )],
+    )
+    slide = OutlineSlide(
+        slide_id="S01",
+        title="实验结果",
+        objective="展示原表",
+        key_message="保留原始证据",
+        evidence_ids=["EV-001"],
+        duration_seconds=60,
+    )
+
+    table = TableSlideAgent(BrokenReader()).plan(slide, evidence)
+
+    assert table is not None and table.rows == []
+    assert "已保留原表图片" in table.warning
+    text = TextResult(
+        slide_id="S01",
+        title=slide.title,
+        key_message=slide.key_message,
+        bullets=["原表已保留", "转录不可用"],
+        speaker_notes="备注",
+        evidence_ids=[],
+    )
+    result = SlideAssembler.assemble(
+        slide, evidence, text, None, table, academic_layouts(),
+    )
+    assert result.visual.kind == VisualKind.FIGURE
+    assert result.visual.asset_path == "table.png"
+    assert result.evidence_ids == ["EV-001"]
+    assert "已保留原表图片" in result.speaker_notes
 
 
 def test_slide_assembler_builds_native_table_slide() -> None:
@@ -447,3 +495,128 @@ def test_specialist_result_uses_one_table_for_text_and_chart(invalid) -> None:
     assert result.key_message.startswith("方法 A与基线")
     expected = "92 ms 和 90 ms" if invalid == "different_unit" else "92% 和 90%"
     assert expected in result.key_message
+
+
+def test_parse_timeline_accepts_two_to_five_points():
+    points = parse_timeline([
+        {"label": "2017", "text": "提出 Transformer"},
+        {"label": "2019", "text": "BERT 刷新 11 项任务"},
+    ])
+
+    assert [(point.label, point.text) for point in points] == [
+        ("2017", "提出 Transformer"),
+        ("2019", "BERT 刷新 11 项任务"),
+    ]
+
+
+@pytest.mark.parametrize("raw", [
+    None,
+    [{"label": "2017", "text": "只有一个点"}],
+    [{"label": "2017"}, {"label": "2019", "text": "缺 label 或 text"}],
+    [{"label": "2017", "text": "a"}, {"label": "b", "text": "c"}, {"label": "c", "text": "d"},
+     {"label": "d", "text": "e"}, {"label": "e", "text": "f"}, {"label": "f", "text": "g"}],
+])
+def test_parse_timeline_rejects_malformed_payloads(raw):
+    assert parse_timeline(raw) == ()
+
+
+def test_assembler_keeps_timeline_layout_when_points_exist():
+    project = build_demo_project()
+    outline = project.require_outline()
+    slide = outline.slides[1].model_copy(update={"layout": SlideLayout.TIMELINE})
+    text = TextResult(
+        slide_id=slide.slide_id,
+        title=slide.title,
+        key_message=slide.key_message,
+        bullets=["要点一", "要点二"],
+        speaker_notes="备注",
+        evidence_ids=slide.evidence_ids,
+        timeline=(TimelinePoint(label="2017", text="提出 Transformer"), TimelinePoint(label="2019", text="BERT")),
+    )
+
+    spec = SlideAssembler.assemble(
+        slide, project.require_evidence(), text, None, None, academic_layouts()
+    )
+
+    assert spec.layout == SlideLayout.TIMELINE
+    assert spec.layout_id == "L07"
+    assert len(spec.timeline) == 2
+
+
+def test_assembler_downgrades_timeline_without_points():
+    project = build_demo_project()
+    outline = project.require_outline()
+    slide = outline.slides[1].model_copy(update={"layout": SlideLayout.TIMELINE})
+    text = TextResult(
+        slide_id=slide.slide_id,
+        title=slide.title,
+        key_message=slide.key_message,
+        bullets=["要点一", "要点二"],
+        speaker_notes="备注",
+        evidence_ids=slide.evidence_ids,
+    )
+
+    spec = SlideAssembler.assemble(
+        slide, project.require_evidence(), text, None, None, academic_layouts()
+    )
+
+    assert spec.layout == SlideLayout.BULLETS
+    assert spec.layout_id == "L02"
+    assert spec.timeline == ()
+
+
+def test_resume_regenerates_text_when_restored_table_has_no_rows(tmp_path) -> None:
+    rows = [["模型", "准确率 (%)"], ["A", "90"], ["B", "92"]]
+    table = EvidenceItem(evidence_id="EV-001", kind=EvidenceKind.TABLE, section="实验",
+                         quote="实验数据", table_rows=rows)
+    evidence = EvidenceIndex(paper=PaperMeta(title="测试"), items=[table])
+    slide = OutlineSlide(slide_id="S01", title="实验结果", objective="报告准确率",
+                         key_message="实验", duration_seconds=60, evidence_ids=["EV-001"])
+    path = tmp_path / "writing.json"
+    calls = []
+
+    class TextAgent(HeuristicTextAgent):
+        def plan(self, outline, slide, *args):
+            calls.append(slide.slide_id)
+            return super().plan(outline, slide, *args)
+
+    writer = SpecialistSlideWriter(TextAgent(), VisualSlideAgent(), TableSlideAgent(), checkpoint_path=path)
+    args = (Outline(slides=[slide]), evidence, DesignTokens(), academic_layouts())
+    with pytest.raises(OSError):
+        with writer.writing(*args):
+            raise OSError("模拟保存失败")
+    assert calls == ["S01"]
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["results"]["S01/text"]["claims"]
+    saved["results"]["S01/table"]["rows"] = []
+    saved["results"]["S01/table"]["result_table"] = None
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    calls.clear()
+    [page] = writer.write(*args)
+
+    assert calls == ["S01"]
+    assert page.result_claims == ()
+
+
+def test_text_agent_english_prompt_explicitly_forbids_chinese_output():
+    project = build_demo_project()
+    outline = project.require_outline()
+    slide = outline.slides[0].model_copy(update={"layout": SlideLayout.BULLETS})
+    seen: list[str] = []
+
+    def complete(system: str, user: str) -> str:
+        seen.append(system)
+        return json.dumps({"slide": {
+            "slide_id": slide.slide_id, "title": slide.title,
+            "key_message": "Multi-role collaboration resolves context crowding.",
+            "bullets": ["Complex tasks require several capabilities.", "One agent crowds its context."],
+            "speaker_notes": "Explain why complex tasks need several roles working together and where a single agent runs out of context.",
+            "evidence_ids": slide.evidence_ids,
+        }})
+
+    agent = TextSlideAgent(ChatClient(complete=complete), language="en")
+    agent.plan(outline, slide, project.require_evidence(), DesignTokens(), [])
+
+    assert "in English, never in Chinese" in seen[0]

@@ -19,12 +19,47 @@ _FRONT_MATTER_RE = re.compile(
     r"@|university|institute|google research|google brain|微软|大学|学院|研究所)",
     re.I,
 )
+_AFFIL_KEYWORDS_RE = re.compile(
+    r"(University|College|Institute|Institution|School of|Faculty of|Academy|DeepMind|OpenAI|"
+    r"NVIDIA|Microsoft|Google|Meta|Amazon|Apple|Research|Brain|Laboratory|Labs?\b|"
+    r"大学|学院|研究院|研究所|实验室|微软|谷歌|华为|腾讯|阿里|百度)",
+    re.I,
+)
+_STRONG_AFFIL_RE = re.compile(
+    r"(大学|学院|研究院|研究所|University|Institute|College|Institution)", re.I
+)
+_AUTHOR_BLOCK_END_RE = re.compile(
+    r"^\s*(abstract\b|摘\s*要|keywords?\b|key words\b|index terms\b|关\s*键\s*词|"
+    r"1\.?\s+introduction\b|i\.?\s+introduction\b)",
+    re.I,
+)
+_FOOTNOTE_NOTE_RE = re.compile(
+    r"^\s*(equal contribution|work done|currently|present address|these authors contributed|"
+    r"contributed equally|\*\s*equal|∗\s*equal)",
+    re.I,
+)
+_ROLE_ONLY_RE = re.compile(
+    r"^(Professor|Assistant Professor|Associate Professor|Ph\.?D\.?|PhD Candidate|Student|"
+    r"Researcher|Engineer|博士后|博士生|硕士生|研究生|导师)\b",
+    re.I,
+)
 _FIGURE_RE = re.compile(r"^\s*(图|Figure)\s*([0-9]+(?:[-—.][0-9]+)*)", re.I)
 _TABLE_RE = re.compile(r"^\s*(表|Table)\s*([0-9]+(?:[-—.][0-9]+)*)", re.I)
 _CITATION_RE = re.compile(r"\[\s*\d+(?:\s*[-,，]\s*\d+)*\s*\]")
 _KEYWORDS_RE = re.compile(
-    r"(?:关键词|关键字|Key\s*words?)\s*[:：]\s*([^\n]{1,300})",
+    r"(?:^|\n)\s*(?:关键词|关键字)\s*[:：]\s*([^\n]{1,300})|"
+    r"(?:^|\n)\s*(?:关键词|关键字)[ \t]+([^\n]{1,300})|"
+    r"Key\s*words?\s*[:：]?\s*([^\n]{1,300})",
     re.I,
+)
+_CN_KEYWORDS_RE = re.compile(r"(?:^|\n)\s*(?:关键词|关键字)(?:[:：]\s*|\s+)([^\n]{1,300})")
+_SOFTWARE_AUTHOR_RE = re.compile(
+    r"^\s*(sowise|latex2e?|pdftex|pdf-latex|tex|microsoft word|word|creator|unknown)\s*$",
+    re.I,
+)
+_CN_REF_PREFIXES = (
+    "展示", "给出", "列出", "显示", "表明", "总结", "比较", "描述",
+    "反映", "呈现", "说明", "列举", "统计", "所示", "（", "(",
 )
 _SKIP_SECTIONS = ("参考文献", "references", "致谢", "acknowledg")
 
@@ -107,15 +142,29 @@ class LocalPaperExtractor:
         candidates = self._candidates(blocks)
 
         if len(candidates) > self.max_items:
-            candidates = sorted(
-                candidates,
-                key=lambda item: (
-                    _KIND_PRIORITY[item.kind],
-                    -min(len(item.text), 500),
-                ),
-            )[: self.max_items]
-            candidates.sort(key=lambda item: item.order)
-            warnings.append(f"证据超过 {self.max_items} 条，已按重要性筛选")
+            by_kind: dict[EvidenceKind, list[_Candidate]] = {}
+            for candidate in candidates:
+                by_kind.setdefault(candidate.kind, []).append(candidate)
+            for group in by_kind.values():
+                group.sort(key=lambda item: (-min(len(item.text), 500), item.order))
+            kinds_order = sorted(by_kind, key=lambda kind: _KIND_PRIORITY[kind])
+            picked: list[_Candidate] = []
+            round_index = 0
+            while len(picked) < self.max_items:
+                added = False
+                for kind in kinds_order:
+                    group = by_kind[kind]
+                    if round_index < len(group):
+                        picked.append(group[round_index])
+                        added = True
+                        if len(picked) >= self.max_items:
+                            break
+                if not added:
+                    break
+                round_index += 1
+            picked.sort(key=lambda item: item.order)
+            candidates = picked
+            warnings.append(f"证据超过 {self.max_items} 条，已按类型均衡与重要性筛选")
 
         items = [
             EvidenceItem(
@@ -233,14 +282,18 @@ class LocalPaperExtractor:
         for page_number in caption_pages:
             page = document[page_number - 1]
             page_rect = page.mediabox
-            captions: list[tuple[str, EvidenceKind, tuple[float, float, float, float]]] = []
+            captions: list[tuple[str, EvidenceKind, tuple[float, float, float, float], bool]] = []
             for block in page.get_text("blocks"):
                 text = self._normalize(str(block[4]))
                 label, kind = self._visual_label(text)
                 if label and kind:
-                    captions.append((label, kind, tuple(block[:4])))
+                    native = text.lstrip().startswith(label.split()[0])
+                    captions.append((label, kind, tuple(block[:4]), native))
             if not captions:
                 continue
+            # 中英双图注（Table 1 与 表 1）共享编号时优先中文标签块，同一编号每页只导一次。
+            captions.sort(key=lambda item: (0 if item[3] else 1, item[2][1]))
+            done_labels: set[str] = set()
 
             image_rects = [
                 tuple(info["bbox"])
@@ -250,7 +303,7 @@ class LocalPaperExtractor:
                 and info["bbox"][3] - info["bbox"][1] >= 40
             ]
             table_rects: list[tuple[float, float, float, float]] = []
-            if any(kind == EvidenceKind.TABLE for _, kind, _ in captions):
+            if any(kind == EvidenceKind.TABLE for _, kind, _, _ in captions):
                 try:
                     table_rects = [
                         tuple(table.bbox)
@@ -260,13 +313,17 @@ class LocalPaperExtractor:
                     table_rects = []
 
             used_names: dict[str, int] = {}
-            for label, kind, caption_bbox in captions:
+            for label, kind, caption_bbox, _native in captions:
+                if label in done_labels:
+                    continue
                 if kind == EvidenceKind.FIGURE:
                     rect = self._figure_rect(caption_bbox, image_rects)
                     if rect is None:
+                        rect = self._vector_figure_clip(page, caption_bbox)
+                    if rect is None:
                         rect = self._drawing_rect(page, caption_bbox)
                     if rect is None:
-                        warnings.append(f"第 {page_number} 页的「{label}」不是内嵌图片，未能导出图表")
+                        warnings.append(f"第 {page_number} 页的「{label}」未能定位图形区域")
                         continue
                 else:
                     rect = self._table_rect(page, caption_bbox, table_rects)
@@ -292,10 +349,8 @@ class LocalPaperExtractor:
                         dpi = max(72, int(dpi * 4000 / widest))
                     pixmap = page.get_pixmap(clip=clip, dpi=dpi, alpha=False)
                     pixmap.save(str(path))
-                    if (page_number, label) in mapping:
-                        warnings.append(f"第 {page_number} 页的「{label}」出现多次，只绑定第一张图表")
-                    else:
-                        mapping[(page_number, label)] = str(path)
+                    mapping[(page_number, label)] = str(path)
+                    done_labels.add(label)
                 except Exception as exc:
                     warnings.append(f"图表资产导出失败：{exc}")
 
@@ -336,6 +391,104 @@ class LocalPaperExtractor:
             max(rect[2] for rect in pool),
             max(rect[3] for rect in pool),
         )
+
+    @staticmethod
+    def _vector_figure_clip(
+        page,
+        caption_bbox: tuple[float, float, float, float],
+    ) -> tuple[float, float, float, float] | None:
+        """矢量/多图元图形兜底：聚类图注上方的绘制矩形簇，并入短标签文本行，裁到英文图注上方。"""
+        cw = page.rect.width
+        cap_x0, cap_y0, cap_x1, _ = caption_bbox
+        bottom = cap_y0 - 2.0
+        blocks = sorted(page.get_text("blocks"), key=lambda b: b[1])
+        for b in blocks:
+            t = " ".join(str(b[4]).split())
+            if b[3] <= cap_y0 + 3 and b[3] >= cap_y0 - 40 and t.lower().startswith(("fig.", "fig ", "figure")):
+                bottom = min(bottom, b[1] - 3.0)
+
+        def is_body(b) -> bool:
+            t = " ".join(str(b[4]).split())
+            w = b[2] - b[0]
+            h = b[3] - b[1]
+            return (w >= 180 and len(t) >= 30) or (len(t) >= 45 and h >= 22)
+
+        cand: list[tuple[float, float, float, float]] = []
+        try:
+            drawings = page.get_drawings()
+        except Exception:
+            return None
+        for d in drawings:
+            r = d.get("rect")
+            if not r:
+                continue
+            x0, y0, x1, y1 = r[0], r[1], r[2], r[3]
+            if x1 - x0 < 1.5 or y1 - y0 < 1.0 or x1 < 20 or x0 > cw - 20 or y0 < 40:
+                continue
+            if y1 <= bottom and bottom - y1 <= 460 and x1 >= cap_x0 - 150 and x0 <= cap_x1 + 150:
+                cand.append((x0, y0, x1, y1))
+        if not cand:
+            return None
+
+        nearest_bottom = max(r[3] for r in cand)
+        init_seed = [r for r in cand if r[3] >= nearest_bottom - 20]
+        init_w = max(r[2] for r in init_seed) - min(r[0] for r in init_seed)
+        col_min_x, col_max_x = 20.0, cw - 20.0
+        if init_w < cw * 0.45:
+            if (cap_x0 + cap_x1) / 2 >= cw * 0.5:
+                col_min_x = cw * 0.44
+            else:
+                col_max_x = cw * 0.56
+        cand = [
+            r for r in cand
+            if not (col_min_x > 20 and r[0] < col_min_x - 5)
+            and not (col_max_x < cw - 20 and r[2] > col_max_x + 5)
+        ]
+        if not cand:
+            return None
+
+        selected = [r for r in cand if r[3] >= max(x[3] for x in cand) - 20]
+        ux0 = min(r[0] for r in selected); uy0 = min(r[1] for r in selected)
+        ux1 = max(r[2] for r in selected); uy1 = max(r[3] for r in selected)
+        in_col = lambda b: not (col_min_x > 20 and b[0] < col_min_x - 2) and not (col_max_x < cw - 20 and b[2] > col_max_x + 2)
+        body_above = [b for b in blocks if b[3] <= cap_y0 - 5 and is_body(b) and in_col(b)]
+        body_floor = max([b[3] for b in body_above if b[3] <= uy0 + 10], default=40.0)
+
+        changed = True
+        while changed:
+            changed = False
+            for r in cand:
+                if any(abs(r[0] - s[0]) < 0.5 and abs(r[1] - s[1]) < 0.5 for s in selected):
+                    continue
+                v_gap = uy0 - r[3] if r[3] <= uy0 else (r[1] - uy1 if r[1] >= uy1 else 0)
+                h_gap = max(0.0, max(ux0 - r[2], r[0] - ux1))
+                if v_gap <= 40 and h_gap <= 110 and r[3] >= body_floor + 2:
+                    selected.append(r)
+                    ux0, uy0 = min(ux0, r[0]), min(uy0, r[1])
+                    ux1, uy1 = max(ux1, r[2]), max(uy1, r[3])
+                    changed = True
+
+        labels = []
+        for b in blocks:
+            if b[1] < uy0 - 8 or b[3] > bottom - 1 or is_body(b) or not in_col(b):
+                continue
+            t = " ".join(str(b[4]).split())
+            if not t or t.lower().startswith(("fig.", "fig ", "figure")) or len(t) > 40:
+                continue
+            cx = (b[0] + b[2]) / 2
+            if ux0 - 85 <= cx <= ux1 + 85:
+                labels.append((b[0], b[1], b[2], b[3]))
+
+        x0 = min([ux0] + [r[0] for r in labels])
+        y0 = min([uy0] + [r[1] for r in labels])
+        x1 = max([ux1] + [r[2] for r in labels])
+        top_limit = max([b[3] for b in body_above if b[3] <= y0 + 4], default=40.0)
+        y0 = max(y0, top_limit + 3.5)
+        x0 = max(x0, col_min_x - 6)
+        x1 = min(x1, col_max_x + 6)
+        if x1 - x0 < 60 or bottom - y0 < 40:
+            return None
+        return (max(20.0, x0 - 8.0), max(36.0, y0 - 4.0), min(cw - 20.0, x1 + 8.0), bottom)
 
     @staticmethod
     def _figure_rect(
@@ -613,6 +766,110 @@ class LocalPaperExtractor:
         match = re.fullmatch(r"段落 (\d+)", locator or "")
         return int(match.group(1)) - 1 if match else None
 
+    @classmethod
+    def _clean_institution_label(cls, raw: str) -> str:
+        label = cls._strip_affil_marker(raw)
+        if (label.startswith("（") and label.endswith("）")) or (label.startswith("(") and label.endswith(")")):
+            label = label[1:-1].strip()
+        m = re.match(r"^(.+?(?:学院|大学|研究所|研究院|实验室|系))\s+\S{2,10}\s+\d{5,6}$", label)
+        if m:
+            return m.group(1)
+        return re.sub(r"\s+\d{5,6}$", "", label).strip(" ,;；，")
+
+    @staticmethod
+    def _strip_affil_marker(line: str) -> str:
+        text = re.sub(r"^[\s\*∗†‡§¶]+", "", line.strip())
+        return re.sub(r"^\d{1,2}\s+(?=[A-Za-z\u4e00-\u9fff])", "", text).strip(" ,;；")
+
+    @classmethod
+    def _looks_like_affiliation(cls, line: str) -> bool:
+        text = cls._strip_affil_marker(line)
+        if not text or "@" in text or len(text) > 120:
+            return False
+        if _FOOTNOTE_NOTE_RE.search(text) or _ROLE_ONLY_RE.match(text):
+            return False
+        if re.search(r"\b(abstract|introduction)\b", text, re.I):
+            return False
+        return bool(_AFFIL_KEYWORDS_RE.search(text))
+
+    @staticmethod
+    def _clean_person_name(raw: str) -> str:
+        text = raw.strip()
+        text = re.sub(r"^[\*∗†‡§¶]+\s*", "", text)
+        text = re.sub(r"^\d{1,2}\s+(?=[A-Za-z\u4e00-\u9fff])", "", text)
+        text = re.sub(r"\s+\d{1,2}$", "", text)
+        return re.sub(r"[\s\*∗†‡§¶,，;；]+$", "", text).strip()
+
+    @classmethod
+    def _looks_like_person_name(cls, s: str) -> bool:
+        if not (2 <= len(s) <= 50) or "@" in s or "|" in s:
+            return False
+        if re.search(r"\d", s) or re.search(r"[。！？!?]", s):
+            return False
+        if _AFFIL_KEYWORDS_RE.search(s) or _ROLE_ONLY_RE.match(s) or _FOOTNOTE_NOTE_RE.search(s):
+            return False
+        if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", s):
+            return True
+        words = s.split()
+        if not (2 <= len(words) <= 5):
+            return False
+        if not re.search(r"[A-Za-z\u00C0-\u024F]", s):
+            return False
+        return all(w and (w[0].isalpha() or w[0] in ".'-") for w in words)
+
+    @classmethod
+    def _author_block_people(cls, lines: list[str], title: str) -> tuple[list[str], list[str], bool]:
+        start = -1
+        for idx, line in enumerate(lines[:45]):
+            if title and (line == title or title[:22] in line or (len(line) >= 22 and line[:22] in title)):
+                start = idx
+                break
+        end = min(len(lines), 60)
+        search_from = start + 1 if start >= 0 else 0
+        for idx in range(search_from, min(len(lines), 60)):
+            if _AUTHOR_BLOCK_END_RE.search(lines[idx].strip()):
+                end = idx
+                break
+
+        if start >= 0:
+            block = lines[start + 1 : end]
+        else:
+            block = [
+                line for line in lines[search_from:end][:25]
+                if "@" not in line
+                and not re.search(r"(provided proper attribution|copyright|permission|arxiv:|license)", line, re.I)
+            ]
+        found = bool(block)
+
+        title_is_zh = bool(re.search(r"[\u4e00-\u9fff]", title or ""))
+        institutions = []
+        authors = []
+        for raw in block:
+            if title_is_zh and not re.search(r"[\u4e00-\u9fff]", raw):
+                # 中文期刊双语首页：跳过英文译名行，避免同一批作者和机构中英混成两份。
+                continue
+            label = cls._strip_affil_marker(raw)
+            if cls._looks_like_affiliation(raw):
+                inst_label = cls._clean_institution_label(raw)
+                if inst_label and inst_label not in institutions:
+                    institutions.append(inst_label)
+                continue
+            if not label or "@" in label or _FOOTNOTE_NOTE_RE.search(label):
+                continue
+            if re.search(r"(provided proper attribution|copyright|permission|arxiv:|license|abstract|摘要)", label, re.I):
+                continue
+            cleaned = cls._clean_person_name(label)
+            tokens = [tok for tok in re.split(r"[\s,，、;；]+", cleaned) if tok]
+            if len(tokens) >= 2 and all(re.fullmatch(r"[\u4e00-\u9fff]{2,4}", tok) for tok in tokens):
+                parts = tokens
+            else:
+                parts = re.split(r"[,，]", cleaned)
+            for part in parts:
+                part = cls._clean_person_name(part)
+                if cls._looks_like_person_name(part) and part not in authors:
+                    authors.append(part)
+        return authors, institutions, found
+
     def _metadata_from_text(
         self,
         text: str,
@@ -634,22 +891,27 @@ class LocalPaperExtractor:
             title = Path(source_name).stem or "未命名论文"
             warnings.append("没有识别到论文标题，使用文件名代替")
 
+        block_authors, block_institutions, block_found = self._author_block_people(lines, title)
+        clean_author = "" if _SOFTWARE_AUTHOR_RE.match(author or "") else (author or "")
         authors = [
             part.strip()
-            for part in re.split(r"[;；,，]", author)
+            for part in re.split(r"[;；,，]", clean_author)
             if part.strip()
-        ]
+        ] or block_authors
         if not authors:
             warnings.append("没有识别到作者信息")
 
-        institution = next(
-            (
-                line
-                for line in lines[:40]
-                if re.search(r"(大学|学院|研究院|研究所|University|Institute)", line)
-            ),
-            "",
-        )
+        if block_institutions:
+            institution = "; ".join(block_institutions)
+        elif block_found:
+            # 找到作者块但没有可靠机构时留空，不拿别处碰巧匹配到的次要机构顶替。
+            institution = ""
+        else:
+            fallback_inst = list(dict.fromkeys(
+                self._clean_institution_label(line) for line in lines[:30]
+                if self._looks_like_affiliation(line) and _STRONG_AFFIL_RE.search(line) and line != title
+            ))
+            institution = "; ".join(filter(None, fallback_inst))
         degree = next(
             (
                 line
@@ -796,6 +1058,8 @@ class LocalPaperExtractor:
         figure = _FIGURE_RE.match(text)
         if figure:
             rest = text[figure.end() :].lstrip()
+            if rest.startswith(_CN_REF_PREFIXES):
+                return None, None
             if (
                 rest
                 and rest[0] not in ":：.-—–"
@@ -808,6 +1072,8 @@ class LocalPaperExtractor:
         table = _TABLE_RE.match(text)
         if table:
             rest = text[table.end() :].lstrip()
+            if rest.startswith(_CN_REF_PREFIXES):
+                return None, None
             if (
                 rest
                 and rest[0] not in ":：.-—–"
@@ -820,17 +1086,21 @@ class LocalPaperExtractor:
         return None, None
 
     def _classify(self, section: str, text: str) -> EvidenceKind:
-        combined = f"{section} {text}".lower()
+        text_l = text.lower()
+        section_l = section.lower()
         rules = (
             (EvidenceKind.LIMITATION, ("局限", "不足", "未来工作", "limitation", "future work")),
             (EvidenceKind.CONTRIBUTION, ("贡献", "创新", "contribution", "novelty")),
-            (EvidenceKind.RESULT, ("实验", "结果", "评估", "性能", "对比", "experiment", "result", "evaluation")),
+            (EvidenceKind.RESULT, ("实验", "结果", "评估", "性能", "experiment", "result", "evaluation")),
             (EvidenceKind.METHOD, ("方法", "模型", "框架", "算法", "设计", "method", "approach", "framework", "algorithm")),
             (EvidenceKind.PROBLEM, ("问题", "挑战", "不足", "难以", "problem", "challenge", "struggle")),
             (EvidenceKind.BACKGROUND, ("背景", "绪论", "研究现状", "introduction", "background")),
         )
         for kind, keywords in rules:
-            if any(keyword in combined for keyword in keywords):
+            if any(keyword in text_l for keyword in keywords):
+                return kind
+        for kind, keywords in rules:
+            if any(keyword in section_l for keyword in keywords):
                 return kind
         return EvidenceKind.OTHER
 
@@ -863,12 +1133,13 @@ class LocalPaperExtractor:
 
     @staticmethod
     def _keywords(text: str) -> list[str]:
-        match = _KEYWORDS_RE.search(text)
+        match = _CN_KEYWORDS_RE.search(text) or _KEYWORDS_RE.search(text)
         if not match:
             return []
+        raw_words = next((g for g in match.groups() if g), "")
         words = [
             word.strip()
-            for word in re.split(r"[；;,，\s]+", match.group(1))
+            for word in re.split(r"[；;,，\s]+", raw_words)
             if 1 < len(word.strip()) <= 30
         ]
         return list(dict.fromkeys(words))[:10]

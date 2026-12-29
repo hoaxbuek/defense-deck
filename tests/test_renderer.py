@@ -11,9 +11,11 @@ from paperstage.domain.models import (
     ChartSeries,
     ChartSpec,
     SlideLayout,
+    TimelinePoint,
     VisualKind,
     VisualSpec,
 )
+from paperstage.domain.models import COVER_SLIDE_ID
 from paperstage.rendering.renderer import FixedTemplateRenderer, estimate_text_height
 from paperstage.rendering.qa import RenderQA
 
@@ -23,7 +25,7 @@ class FakeScreenshotExporter:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         paths = []
-        for index in range(1, 4):
+        for index in range(1, 5):
             path = output_dir / f"slide-{index:02d}.png"
             Image.new("RGB", (width, height), "white").save(path)
             paths.append(path)
@@ -92,6 +94,11 @@ assert PowerPointScreenshotExporter().export(original, output) == [output / 'sli
         assert image.format == "PNG"
 
 
+def _deck_page(receipt, slide_id: str) -> int:
+    """封面页固定插在第 0 页，Deck 单页要按 slide_id 定位。"""
+    return next(index for index, page in enumerate(receipt.slides) if page.slide_id == slide_id)
+
+
 def test_estimate_text_height_grows_with_text() -> None:
     short = estimate_text_height("短文本", 400, 18, 1.2)
     long = estimate_text_height("长文本" * 100, 400, 18, 1.2)
@@ -106,12 +113,17 @@ def test_fixed_template_renderer_writes_pptx(tmp_path) -> None:
     receipt = FixedTemplateRenderer().render(deck, tmp_path)
 
     assert Path(receipt.pptx_path).is_file()
-    assert receipt.slide_count == 3
-    assert len(receipt.slides) == 3
+    assert receipt.slide_count == 4
+    assert len(receipt.slides) == 4
     assert receipt.passed
+    assert receipt.slides[0].slide_id == COVER_SLIDE_ID
+    assert receipt.deck_slide_ids == ["S01", "S02", "S03"]
     presentation = pptx.Presentation(receipt.pptx_path)
-    assert len(presentation.slides) == 3
-    assert "问题" in presentation.slides[0].notes_slide.notes_text_frame.text
+    assert len(presentation.slides) == 4
+    cover = {frame.slot_name: frame.text for frame in receipt.slides[0].text_frames}
+    assert cover["title"] == deck.paper.title
+    assert "示例作者" in cover["subtitle"] and "示例大学" in cover["subtitle"]
+    assert "问题" in presentation.slides[1].notes_slide.notes_text_frame.text
 
 
 def test_fixed_template_renderer_attaches_screenshots(tmp_path) -> None:
@@ -122,7 +134,7 @@ def test_fixed_template_renderer_attaches_screenshots(tmp_path) -> None:
         screenshot_exporter=FakeScreenshotExporter()
     ).render(deck, tmp_path)
 
-    assert len(receipt.slides) == 3
+    assert len(receipt.slides) == 4
     assert all(slide.image_path for slide in receipt.slides)
     assert all(Path(slide.image_path).is_file() for slide in receipt.slides)
 
@@ -147,9 +159,10 @@ def test_fixed_template_renderer_creates_native_chart(tmp_path) -> None:
 
     receipt = FixedTemplateRenderer().render(deck, tmp_path)
 
-    assert receipt.slides[2].visuals == ["native-chart"]
+    index = _deck_page(receipt, slide.slide_id)
+    assert receipt.slides[index].visuals == ["native-chart"]
     presentation = pptx.Presentation(receipt.pptx_path)
-    chart = next(shape.chart for shape in presentation.slides[2].shapes if shape.has_chart)
+    chart = next(shape.chart for shape in presentation.slides[index].shapes if shape.has_chart)
     assert chart.series[0].values == (24.6, None, 0.0, 28.4)
 
 
@@ -168,11 +181,12 @@ def test_fixed_template_renderer_creates_native_table(tmp_path) -> None:
 
     receipt = FixedTemplateRenderer().render(deck, tmp_path)
 
-    assert receipt.slides[2].visuals == ["native-table"]
+    index = _deck_page(receipt, slide.slide_id)
+    assert receipt.slides[index].visuals == ["native-table"]
     presentation = pptx.Presentation(receipt.pptx_path)
     assert any(
         shape.has_table
-        for shape in presentation.slides[2].shapes
+        for shape in presentation.slides[index].shapes
     )
 
 
@@ -191,7 +205,8 @@ def test_long_table_cell_gets_more_width_and_can_pass_qa(tmp_path):
     receipt = FixedTemplateRenderer().render(deck, tmp_path)
     assert RenderQA(require_screenshots=False).review(deck, receipt).passed
     presentation = Presentation(receipt.pptx_path)
-    table = next(shape.table for shape in presentation.slides[2].shapes if shape.has_table)
+    index = _deck_page(receipt, slide.slide_id)
+    table = next(shape.table for shape in presentation.slides[index].shapes if shape.has_table)
     assert table.cell(1, 1).text == long_text
     assert table.columns[1].width.pt > table.columns[0].width.pt
 
@@ -246,6 +261,72 @@ def test_missing_first_row_label_does_not_make_a_second_header(tmp_path):
     assert all(2 not in page.table_source.row_indices for page in parts[1:])
 
 
+def test_fixed_template_renderer_shrinks_long_title_to_fit(tmp_path) -> None:
+    from pptx import Presentation
+
+    deck = build_demo_project().require_deck().model_copy(deep=True)
+    title = "Core Mechanism: Scaled Dot-Product and Multi-Head Attention"
+    deck.slides[1].title = title
+
+    receipt = FixedTemplateRenderer().render(deck, tmp_path)
+
+    index = _deck_page(receipt, deck.slides[1].slide_id)
+    frame = next(frame for frame in receipt.slides[index].text_frames if frame.slot_name == "title")
+    assert frame.font_size_pt < deck.design.title_size_pt
+    assert not frame.overflow
+    presentation = Presentation(receipt.pptx_path)
+    shape = next(shape for shape in presentation.slides[index].shapes if shape.has_text_frame and shape.text == title)
+    assert shape.text_frame.paragraphs[0].font.size.pt == frame.font_size_pt
+
+
+def test_fixed_template_renderer_draws_timeline(tmp_path) -> None:
+    from pptx import Presentation
+
+    deck = build_demo_project().require_deck().model_copy(deep=True)
+    slide = deck.slides[1]
+    slide.layout = SlideLayout.TIMELINE
+    slide.layout_id = None
+    slide.visual = None
+    slide.timeline = (
+        TimelinePoint(label="2017", text="提出 Transformer 架构，抛弃循环与卷积。"),
+        TimelinePoint(label="2019", text="BERT 用双向预训练刷新 11 项 NLP 任务。"),
+        TimelinePoint(label="2020", text="GPT-3 展示少样本学习能力。"),
+    )
+
+    receipt = FixedTemplateRenderer().render(deck, tmp_path)
+    page = receipt.slides[_deck_page(receipt, slide.slide_id)]
+
+    assert page.visuals == ["native-timeline"]
+    assert page.warnings == []
+    assert [frame.slot_name for frame in page.text_frames] == [
+        "title",
+        "subtitle",
+        "timeline-label-1", "timeline-text-1",
+        "timeline-label-2", "timeline-text-2",
+        "timeline-label-3", "timeline-text-3",
+        "footer",
+    ]
+    assert next(frame for frame in page.text_frames if frame.slot_name == "subtitle").text == slide.key_message
+    assert not any(frame.overflow for frame in page.text_frames)
+    assert RenderQA(require_screenshots=False).review(deck, receipt).passed
+    presentation = Presentation(receipt.pptx_path)
+    assert len(presentation.slides[_deck_page(receipt, slide.slide_id)].shapes) > 6
+
+
+def test_timeline_without_points_falls_back_to_placeholder(tmp_path) -> None:
+    deck = build_demo_project().require_deck().model_copy(deep=True)
+    slide = deck.slides[1]
+    slide.layout = SlideLayout.TIMELINE
+    slide.layout_id = None
+    slide.visual = None
+
+    receipt = FixedTemplateRenderer().render(deck, tmp_path)
+    page = receipt.slides[_deck_page(receipt, slide.slide_id)]
+
+    assert page.visuals == []
+    assert page.warnings == ["时间线页缺少时间点数据，已用占位框代替"]
+
+
 def test_fixed_template_renderer_detects_overflow(tmp_path) -> None:
     project = build_demo_project()
     deck = project.require_deck().model_copy(deep=True)
@@ -255,3 +336,72 @@ def test_fixed_template_renderer_detects_overflow(tmp_path) -> None:
 
     assert receipt.overflow_slides
     assert not receipt.passed
+
+
+def test_generated_diagram_gets_bullet_overlay(tmp_path) -> None:
+    deck = build_demo_project().require_deck().model_copy(deep=True)
+    slide = deck.slides[1]
+    slide.layout = SlideLayout.FIGURE
+    slide.layout_id = None
+    slide.bullets = ["主管拆分任务", "执行专注子任务", "审核独立验收"]
+    asset = tmp_path / "assets" / "generated" / f"{slide.slide_id}.png"
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (1536, 1024), "white").save(asset)
+    slide.visual = VisualSpec(
+        kind=VisualKind.DIAGRAM, description="三层协作结构", asset_path=str(asset)
+    )
+
+    receipt = FixedTemplateRenderer().render(deck, tmp_path)
+    page = receipt.slides[_deck_page(receipt, slide.slide_id)]
+
+    assert page.visuals == [str(asset.resolve())]
+    overlays = [frame for frame in page.text_frames if frame.slot_name.startswith("overlay-")]
+    assert [frame.text for frame in overlays] == slide.bullets
+    assert not any(frame.overflow for frame in overlays)
+    assert RenderQA(require_screenshots=False).review(deck, receipt).passed
+
+
+def test_paper_figure_does_not_get_bullet_overlay(tmp_path) -> None:
+    deck = build_demo_project().require_deck().model_copy(deep=True)
+    slide = deck.slides[1]
+    slide.layout = SlideLayout.FIGURE
+    slide.layout_id = None
+    asset = tmp_path / "figure.png"
+    Image.new("RGB", (800, 600), "white").save(asset)
+    slide.visual = VisualSpec(
+        kind=VisualKind.FIGURE, description="图 1", asset_path=str(asset)
+    )
+
+    receipt = FixedTemplateRenderer().render(deck, tmp_path)
+    page = receipt.slides[_deck_page(receipt, slide.slide_id)]
+
+    assert page.visuals == [str(asset.resolve())]
+    assert not [frame for frame in page.text_frames if frame.slot_name.startswith("overlay-")]
+
+
+def test_placeholder_and_caption_do_not_leak_drawing_instructions(tmp_path) -> None:
+    deck = build_demo_project().require_deck().model_copy(deep=True)
+    slide = deck.slides[1]
+    slide.layout = SlideLayout.FIGURE
+    slide.layout_id = None
+    slide.visual = VisualSpec(
+        kind=VisualKind.DIAGRAM,
+        description=(
+            "方法总览概念示意图：以循环结构呈现执行反馈循环，包含三个节点——错误定位、补丁生成、回归测试，"
+            "节点间用带箭头的连线依次连接；反馈箭头使用强调色 #C55A11 标注，三个节点框使用主色 #1F4E79。"
+        ),
+    )
+
+    receipt = FixedTemplateRenderer().render(deck, tmp_path)
+    page = receipt.slides[_deck_page(receipt, slide.slide_id)]
+    frames = {frame.slot_name: frame.text for frame in page.text_frames}
+
+    assert "#C55A11" not in frames["visual"] and "#1F4E79" not in frames["visual"]
+    assert frames["visual"] == "[图表占位] 这一页没有可用的图表资产"
+    assert "#C55A11" not in frames["caption"] and "#1F4E79" not in frames["caption"]
+    # 图注卡片：图注最多两行、按词/短语边界截断，且右侧配有要点摘要
+    assert 20 <= len(frames["caption"]) <= 60
+    assert "错误定位" in frames["caption"]
+    for name, value in frames.items():
+        if name.startswith("caption"):
+            assert "#" not in value

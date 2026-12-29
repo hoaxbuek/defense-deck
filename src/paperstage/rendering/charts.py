@@ -111,8 +111,12 @@ class NativeChartPlanner:
         *,
         header_depth: int | None = None,
         language: str = "zh",
+        require_result_page: bool = True,
     ) -> ChartSpec | None:
-        result = NativeChartPlanner.extract(title, rows, evidence_id, header_depth=header_depth, language=language)
+        result = NativeChartPlanner.extract(
+            title, rows, evidence_id, header_depth=header_depth, language=language,
+            require_result_page=require_result_page,
+        )
         return NativeChartPlanner.from_result(result) if result else None
 
     @staticmethod
@@ -126,8 +130,9 @@ class NativeChartPlanner:
         locator: str = "",
         header_depth: int | None = None,
         language: str = "zh",
+        require_result_page: bool = True,
     ) -> ResultTable | None:
-        if not NativeChartPlanner.is_result_page(title, language=language):
+        if require_result_page and not NativeChartPlanner.is_result_page(title, language=language):
             return None
         english = is_english(language)
         if not 3 <= len(rows) <= 13:

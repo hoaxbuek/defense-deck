@@ -59,7 +59,7 @@ class RenderQA:
             )
             next_id += 1
 
-        if receipt.logical_slide_ids != [slide.slide_id for slide in deck.slides]:
+        if receipt.deck_slide_ids != [slide.slide_id for slide in deck.slides]:
             add(
                 None,
                 QACategory.RENDER,

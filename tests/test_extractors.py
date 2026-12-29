@@ -201,3 +201,155 @@ def test_extract_rejects_unsupported_format(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="只支持 PDF 和 DOCX"):
         LocalPaperExtractor().extract(path)
+
+
+def test_metadata_from_text_collects_all_institutions_and_authors() -> None:
+    text = "\n".join([
+        "Provided proper attribution is provided, Google hereby grants permission to",
+        "reproduce the tables and figures in this paper.",
+        "Attention Is All You Need",
+        "Ashish Vaswani∗",
+        "Google Brain",
+        "avaswani@google.com",
+        "Noam Shazeer∗",
+        "Google Brain",
+        "noam@google.com",
+        "Niki Parmar∗",
+        "Google Research",
+        "nikip@google.com",
+        "Aidan N. Gomez∗†",
+        "University of Toronto",
+        "aidan@cs.toronto.edu",
+        "Łukasz Kaiser∗",
+        "Google Brain",
+        "lukaszkaiser@google.com",
+        "Abstract",
+        "The dominant sequence transduction models are based on recurrent networks.",
+    ])
+    warnings: list[str] = []
+    meta = LocalPaperExtractor()._metadata_from_text(
+        text, title="", author="", source_name="attention.pdf",
+        page_count=15, warnings=warnings, title_hint="Attention Is All You Need",
+    )
+
+    assert set(meta.institution.split("; ")) == {
+        "Google Brain", "Google Research", "University of Toronto",
+    }
+    assert meta.authors == [
+        "Ashish Vaswani", "Noam Shazeer", "Niki Parmar",
+        "Aidan N. Gomez", "Łukasz Kaiser",
+    ]
+    assert not any("@" in a for a in meta.authors)
+    assert not any("Brain" in a or "University" in a for a in meta.authors)
+
+
+def test_metadata_from_text_leaves_institution_empty_when_unrecognized() -> None:
+    text = "\n".join([
+        "Some Paper Title",
+        "Zhang San*",
+        "Li Si",
+        "zhang@example.com",
+        "lisi@example.com",
+        "Abstract",
+        "正文内容",
+        "University of Somewhere Else Cited Later",
+    ])
+    meta = LocalPaperExtractor()._metadata_from_text(
+        text, title="Some Paper Title", author="", source_name="p.pdf",
+        page_count=3, warnings=[], title_hint="Some Paper Title",
+    )
+    assert meta.institution == ""
+    assert meta.authors == ["Zhang San", "Li Si"]
+
+
+def test_chinese_journal_bilingual_front_matter_and_sowise_author() -> None:
+    text = "\n".join([
+        "计算机研究与发展",
+        "61（2）：351−361，2024",
+        "大型语言模型：原理、实现与发展",
+        "舒文韬 李睿潇 孙天祥 黄萱菁 邱锡鹏",
+        "（复旦大学计算机科学技术学院 上海 200433）",
+        "（wtshu20@fudan.edu.cn）",
+        "Large Language Models: Principles, Implementation, and Progress",
+        "Shu Wentao, Li Ruixiao, Sun Tianxiang",
+        "（School of Computer Science, Fudan University, Shanghai 200433）",
+        "Abstract In recent years, large language models have emerged.",
+        "关键词 自然语言处理；神经网络；大型语言模型",
+    ])
+    meta = LocalPaperExtractor()._metadata_from_text(
+        text, title="大型语言模型：原理、实现与发展", author="SoWise",
+        source_name="paper.pdf", page_count=11, warnings=[], title_hint="大型语言模型：原理、实现与发展",
+    )
+    assert meta.authors == ["舒文韬", "李睿潇", "孙天祥", "黄萱菁", "邱锡鹏"]
+    assert meta.institution == "复旦大学计算机科学技术学院"
+    assert meta.keywords == ["自然语言处理", "神经网络", "大型语言模型"]
+
+
+def test_chinese_caption_vs_inline_reference_and_balanced_truncation(tmp_path) -> None:
+    extractor = LocalPaperExtractor()
+    assert extractor._visual_label("图1 展示了语言模型的发展路径") == (None, None)
+    assert extractor._visual_label("表 1 列出了已有模型") == (None, None)
+    assert extractor._visual_label("图 1 语言模型发展路径") == ("图 1", EvidenceKind.FIGURE)
+    assert extractor._visual_label("表 1 已有大型语言模型对比") == ("表 1", EvidenceKind.TABLE)
+
+    import docx
+    document = docx.Document()
+    document.core_properties.author = "张三"
+    document.add_heading("3 方法", level=1)
+    for i in range(8):
+        document.add_paragraph(f"第 {i} 种模型方法设计细节与框架描述，用于支撑主要方法论述与对比分析 {i * 17}。")
+    document.add_heading("5 局限与不足", level=1)
+    document.add_paragraph("本研究仍存在局限与不足，样本覆盖范围有限，未来工作需要补充验证。")
+    table = document.add_table(rows=3, cols=2)
+    for r, row in enumerate([["方法", "分数"], ["A", "10"], ["B", "12"]]):
+        for c, value in enumerate(row):
+            table.cell(r, c).text = value
+    path = tmp_path / "zh-balance.docx"
+    document.save(path)
+
+    idx = LocalPaperExtractor(max_items=5).extract(path)
+    kinds = {item.kind for item in idx.items}
+    assert EvidenceKind.METHOD in kinds
+    assert EvidenceKind.LIMITATION in kinds
+    assert EvidenceKind.TABLE in kinds
+
+
+def test_vector_figure_export_prefers_full_cluster_over_sparse_frame(tmp_path) -> None:
+    from pathlib import Path
+    import pymupdf
+    from PIL import Image as _Image
+
+    pdf_path = tmp_path / "vector-fig.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((55, 90), "这是一个中文测试论文标题", fontname="china-s", fontsize=16)
+    page.insert_text((55, 120), "张三 李四 王五", fontname="china-s", fontsize=11)
+    # 正文段落（下方保留较长间隔）
+    page.insert_text((55, 160), "我们研究一种模型方法并对比结果性能。" * 4, fontname="china-s", fontsize=10)
+    # 图内大外框（旧 _drawing_rect 只会抓这个框）+ 三根细柱（宽 15 < 40 旧规则抓不到）
+    page.draw_rect(pymupdf.Rect(185, 300, 315, 430), color=(0, 0, 0), width=1)
+    for x in (200, 230, 260):
+        page.draw_rect(pymupdf.Rect(x, 360, x + 15, 428), fill=(0.2, 0.4, 0.7))
+    # 坐标轴刻度与模型名文本标签（纯文字，不在 drawing path 里）
+    for y, label in ((310, "100"), (370, "50"), (425, "0")):
+        page.insert_text((160, y), label, fontsize=9)
+    for x, label in ((195, "模型甲"), (230, "模型乙"), (265, "模型丙")):
+        page.insert_text((x, 446), label, fontname="china-s", fontsize=9)
+    # 英文图注在上、中文图注在下
+    page.insert_text((190, 466), "Fig. 1 Comparison of model scores", fontsize=9)
+    page.insert_text((205, 480), "图 1 模型得分对比", fontname="china-s", fontsize=10)
+    # 下方正文
+    page.insert_text((55, 560), "实验结果表明该模型方法有效。" * 4, fontname="china-s", fontsize=10)
+    doc.save(str(pdf_path))
+    doc.close()
+
+    idx = LocalPaperExtractor().extract(pdf_path, asset_dir=tmp_path / "assets")
+    figs = [item for item in idx.items if item.kind == EvidenceKind.FIGURE and item.asset_path]
+    assert figs, "矢量图证据未绑定导出图片"
+    png = Path(figs[0].asset_path)
+    assert png.is_file()
+    with _Image.open(png) as im:
+        w, h = im.size
+    # 裁图宽度必须覆盖左侧刻度与 3 个模型名（约 145pt 以上），而非只裁内框（约 130pt）
+    # 200dpi 下 145pt 约 400px；窄内框裁剪宽度会明显更小
+    assert w >= 360, f"图宽度 {w} 异常偏小，疑似只裁了外框"

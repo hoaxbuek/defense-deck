@@ -27,13 +27,25 @@ from ..domain.models import (
     RenderReceipt,
     SlideReceipt,
     SlideSpec,
+    TextFrameReceipt,
+    SlotKind,
+    SlotSpec,
+    VisualKind,
 )
-from ..language import footer_text
-from .renderer import FixedTemplateRenderer, record_render_pages
+from ..features.writing.image_generator import ImageGenerator, diagram_prompt
+from ..language import footer_text, is_english
+from .renderer import (
+    FixedTemplateRenderer,
+    is_generated_diagram,
+    overlay_bullets,
+    record_render_pages,
+)
+from .tables import paginate_table
 
 _TOKEN = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 
 TOKENS = ("title", "key_message", "bullets", "footer", "slide_id", "notes")
+ASSET_TOKEN = "asset"
 
 
 def _bullet_text(bullets: list[str]) -> str:
@@ -41,7 +53,8 @@ def _bullet_text(bullets: list[str]) -> str:
 
 
 def _fill_values(spec: SlideSpec, index: int, language: str) -> dict[str, str]:
-    citations = "、".join(spec.citation_labels) if spec.citation_labels else "—"
+    separator = ", " if is_english(language) else "、"
+    citations = separator.join(spec.citation_labels) if spec.citation_labels else "—"
     return {
         "title": spec.title,
         "key_message": spec.key_message,
@@ -113,12 +126,16 @@ class TemplateFillerRenderer:
         *,
         screenshot_exporter=None,
         body_size_pt: float | None = None,
+        image_generator: ImageGenerator | None = None,
+        asset_dir: Path | None = None,
     ) -> None:
         self.template_path = Path(template_path)
         if not self.template_path.is_file():
             raise FileNotFoundError(f"模板不存在：{self.template_path}")
         self.screenshot_exporter = screenshot_exporter
         self.body_size_pt = body_size_pt
+        self.image_generator = image_generator
+        self.asset_dir = Path(asset_dir) if asset_dir is not None else None
 
     def render(self, deck: DeckSpec, output_dir: Path) -> RenderReceipt:
         started = time.perf_counter()
@@ -132,11 +149,30 @@ class TemplateFillerRenderer:
 
         language = deck.output_language
         receipts: list[SlideReceipt] = []
+        warnings: list[str] = []
         for index, (spec, slide) in enumerate(zip(deck.slides, template_slides)):
             values = _fill_values(spec, index, language)
             used_placeholder = False
-            for shape in slide.shapes:
+            visuals: list[str] = []
+            slide_frames: list[TextFrameReceipt] = []
+            slide_warnings: list[str] = []
+            for shape in list(slide.shapes):
                 if not getattr(shape, "has_text_frame", False):
+                    continue
+                names = _TOKEN.findall(shape.text_frame.text)
+                if ASSET_TOKEN in names:
+                    used_placeholder = True
+                    if [name for name in names if name != ASSET_TOKEN]:
+                        _fill_text_frame(shape.text_frame, {**values, ASSET_TOKEN: ""})
+                        slide_warnings.append(
+                            f"{spec.slide_id} 的 {{{{asset}}}} 与其他 token 共用一个文本框，已跳过视觉插入"
+                        )
+                        continue
+                    rect = self._shape_slot(shape)
+                    shape._element.getparent().remove(shape._element)
+                    inserted, frames = self._insert_visual(slide, rect, spec, deck, slide_warnings)
+                    visuals.extend(inserted)
+                    slide_frames.extend(frames)
                     continue
                 placeholder = _placeholder_type(shape)
                 if placeholder in (PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE):
@@ -160,8 +196,12 @@ class TemplateFillerRenderer:
                 SlideReceipt(
                     slide_id=spec.slide_id,
                     layout_id=slide.slide_layout.name if slide.slide_layout else None,
+                    text_frames=slide_frames,
+                    visuals=visuals,
+                    warnings=slide_warnings,
                 )
             )
+            warnings.extend(slide_warnings)
 
         self._drop_extra_slides(presentation, len(deck.slides))
 
@@ -172,7 +212,8 @@ class TemplateFillerRenderer:
         presentation.save(pptx_path)
 
         if self.screenshot_exporter is not None:
-            receipts = self._export_screenshots(pptx_path, receipts)
+            receipts, shot_warnings = self._export_screenshots(pptx_path, receipts)
+            warnings.extend(shot_warnings)
 
         return record_render_pages(RenderReceipt(
             renderer="TemplateFillerRenderer",
@@ -180,7 +221,91 @@ class TemplateFillerRenderer:
             slide_count=len(receipts),
             slides=receipts,
             duration_seconds=round(time.perf_counter() - started, 3),
+            warnings=warnings,
         ))
+
+    @staticmethod
+    def _shape_slot(shape) -> SlotSpec:
+        left = shape.left.pt if shape.left is not None else 40.0
+        top = shape.top.pt if shape.top is not None else 140.0
+        width = shape.width.pt if shape.width is not None else 880.0
+        height = shape.height.pt if shape.height is not None else 300.0
+        return SlotSpec(
+            name="asset",
+            kind=SlotKind.IMAGE,
+            x_pt=max(0.0, left),
+            y_pt=max(0.0, top),
+            width_pt=max(1.0, width),
+            height_pt=max(1.0, height),
+        )
+
+    def _insert_visual(
+        self,
+        slide,
+        rect: SlotSpec,
+        spec: SlideSpec,
+        deck: DeckSpec,
+        warnings: list[str],
+    ) -> tuple[list[str], list[TextFrameReceipt]]:
+        visual = spec.visual
+        if visual is None:
+            warnings.append(f"{spec.slide_id} 的模板视觉槽位没有可插入的视觉对象")
+            self._add_visual_placeholder(slide, rect, deck)
+            return [], []
+        if visual.chart:
+            FixedTemplateRenderer._add_native_chart(slide, rect, visual.chart, deck.design)
+            return ["native-chart"], []
+        if visual.table_rows:
+            pages = paginate_table(
+                visual.table_rows,
+                rect,
+                min(14, deck.design.body_size_pt),
+                header_depth=visual.table_header_rows,
+            )
+            if pages:
+                if len(pages) > 1:
+                    warnings.append(
+                        f"{spec.slide_id} 的表格放不进一个模板槽位，只插入第一页"
+                        f"（共 {len(pages)} 页）"
+                    )
+                FixedTemplateRenderer._add_native_table(slide, rect, pages[0], deck.design)
+                return ["native-table"], []
+        path = visual.asset_path
+        generated = False
+        if not path and visual.kind == VisualKind.DIAGRAM:
+            path = self._generate_diagram(spec, warnings)
+            generated = path is not None
+        if path and Path(path).is_file():
+            placed = FixedTemplateRenderer._add_asset(slide, rect, Path(path))
+            frames = (
+                overlay_bullets(slide, placed, spec.bullets, deck.design)
+                if generated or is_generated_diagram(visual)
+                else []
+            )
+            return [str(Path(path).resolve())], frames
+        warnings.append(f"{spec.slide_id} 的视觉对象没有可用图片，已插入占位框")
+        self._add_visual_placeholder(slide, rect, deck)
+        return [], []
+
+    def _generate_diagram(self, spec: SlideSpec, warnings: list[str]) -> str | None:
+        if self.image_generator is None or self.asset_dir is None:
+            return None
+        path = self.asset_dir / "generated" / f"{spec.slide_id}.png"
+        stages = min(4, max(2, len(spec.bullets) or 3))
+        try:
+            return str(self.image_generator.generate(diagram_prompt(stages), path))
+        except Exception as exc:  # noqa: BLE001 - 生图失败退回占位框
+            warnings.append(f"{spec.slide_id} 的概念插图生成失败：{exc}")
+            return None
+
+    @staticmethod
+    def _add_visual_placeholder(slide, rect: SlotSpec, deck: DeckSpec) -> None:
+        text = (
+            "[Visual placeholder] This slide has no visual to insert"
+            if is_english(deck.output_language)
+            else "[图表占位] 这一页没有可插入的视觉对象"
+        )
+        FixedTemplateRenderer._add_placeholder(slide, rect, text, deck.design)
 
     @staticmethod
     def _add_title(slide, title: str, width, height) -> None:
@@ -209,15 +334,17 @@ class TemplateFillerRenderer:
         for slide_id in list(xml_slides)[keep:]:
             xml_slides.remove(slide_id)
 
-    def _export_screenshots(self, pptx_path: Path, receipts: list[SlideReceipt]) -> list[SlideReceipt]:
+    def _export_screenshots(
+        self, pptx_path: Path, receipts: list[SlideReceipt]
+    ) -> tuple[list[SlideReceipt], list[str]]:
         shots_dir = pptx_path.parent / "screenshots"
         try:
             paths = self.screenshot_exporter.export(pptx_path, shots_dir)
-        except Exception:  # noqa: BLE001 - 截图失败不阻塞出稿
-            return receipts
+        except Exception as exc:  # noqa: BLE001 - 截图失败要留痕，缺截图会阻塞 QA
+            return receipts, [f"模板渲染截图导出失败：{exc}"]
+        if len(paths) != len(receipts):
+            return receipts, [f"模板渲染截图数量与页面数不一致：{len(paths)}/{len(receipts)}"]
         return [
-            receipt.model_copy(update={"image_path": str(paths[index])})
-            if index < len(paths)
-            else receipt
-            for index, receipt in enumerate(receipts)
-        ]
+            receipt.model_copy(update={"image_path": str(path)})
+            for receipt, path in zip(receipts, paths, strict=True)
+        ], []

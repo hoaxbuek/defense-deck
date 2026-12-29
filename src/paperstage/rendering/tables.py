@@ -37,8 +37,17 @@ def infer_header_depth(rows: list[list[str]]) -> int:
     return 2 if all(number.is_integer() and 1900 <= number <= 2199 for number in numeric) else 1
 
 
+# 与 renderer._add_native_table 的单元格内边距保持一致：左右各 6pt、上下各 3pt。
+CELL_MARGIN_X = 6
+CELL_MARGIN_Y = 3
+
+
 def _cell_height(text: str, width: float, font_size: float) -> float:
-    return max(font_size * 1.5, estimate_text_height(text, width, font_size, 1.1) + 4)
+    # estimate_text_height 内部已扣除 8pt 宽度，这里补差值使总留白等于左右 12pt
+    return max(
+        font_size * 1.5,
+        estimate_text_height(text, width - (2 * CELL_MARGIN_X - 8), font_size, 1.1) + (2 * CELL_MARGIN_Y + 2),
+    )
 
 
 def _column_widths(rows, header_rows, width, height, font_size):
@@ -154,11 +163,17 @@ def paginate_table(
                 row_heights = [max(cell_heights[index]) for index in group]
             scale = min(1.0, slot.height_pt / sum(row_heights))
             fitted_heights = [height * scale for height in row_heights]
+            if scale == 1.0 and len(fitted_heights) > header_rows and sum(fitted_heights) < slot.height_pt * 0.72:
+                data_indices = [i for i in range(header_rows, len(fitted_heights))]
+                extra = (slot.height_pt * 0.72 - sum(fitted_heights)) / len(data_indices)
+                for i in data_indices:
+                    fitted_heights[i] = min(font_size * 4.2, fitted_heights[i] + extra)
             overflowing_cells = {}
             if scale < 1:
                 for row, fitted_height in zip(group, fitted_heights, strict=True):
                     for col, required in zip(band, cell_heights[row], strict=True):
-                        if required <= max(fitted_height, font_size * 1.5) + 0.01:
+                        single_line_min = _cell_height("x", 1000, font_size)
+                        if required <= max(fitted_height, font_size * 1.5, single_line_min) + 0.01:
                             continue
                         column = inherited.get(col + 1, col + 1) if row == 0 else col + 1
                         overflowing_cells[row + 1, column] = TableCellLocation(row=row + 1, column=column)

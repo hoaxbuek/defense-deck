@@ -45,10 +45,30 @@ def bullet_limit(language: str | None) -> int:
     return 120 if is_english(language) else 40
 
 
+_DANGLING_CJK_TAIL = frozenset("较比于以为对和与及在由至到或而的")
+
+
 def clip_text(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     clipped = text[:limit - 1]
+    if re.search(r"[\u4e00-\u9fff]", text):
+        # 中文空格常用来分隔数字与单位，按最后一个空格切会切出「得 27.3…」这类断句。
+        clause_pos = max(clipped.rfind(p) for p in ("，", "、", "；"))
+        candidate = clipped[:clause_pos] if clause_pos >= int(limit * 0.72) else clipped
+        candidate = candidate.rstrip(" ,.;，。；、")
+        while candidate and candidate[-1] in _DANGLING_CJK_TAIL:
+            candidate = candidate[:-1].rstrip(" ,.;，。；、")
+        if not candidate:
+            candidate = clipped.rstrip(" ,.;，。；、")
+        # 不在英文单词或数字中间切断（如 BLEU 切成 BLE、2.05 切成 2.0）
+        while len(candidate) < len(text) and candidate[-1].isascii() and candidate[-1].isalnum() and text[len(candidate)].isascii() and text[len(candidate)].isalnum():
+            candidate = candidate[:-1].rstrip(" ,.;，。；、（(")
+        while candidate and candidate[-1] in _DANGLING_CJK_TAIL:
+            candidate = candidate[:-1].rstrip(" ,.;，。；、（(")
+        if not candidate:
+            candidate = clipped.rstrip(" ,.;，。；、（(")
+        return candidate + "…"
     boundary = clipped.rfind(" ")
     return (clipped[:boundary] if boundary >= limit * 0.65 else clipped).rstrip(" ,.") + "…"
 

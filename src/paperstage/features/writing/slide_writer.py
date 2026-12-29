@@ -8,14 +8,17 @@ from pathlib import Path
 from typing import Callable
 
 
-from ...llm.chat import ChatClient, request_chat
+from ...llm.chat import ChatClient
 from ...rendering.layouts import layout_id_for
 from .image_generator import build_image_generator
-from ...llm.env import model_timeout
+from ..presets import append_prompt_presets, normalize_focus_prompt, normalize_style
 from ...language import bullet_limit, bullet_rule, clip_text, is_english, notes_rule, require_english_prose
 from .slide_agents import (
+    evidence_payload_text,
     HeuristicTextAgent,
+    parse_timeline,
     SlideAssembler,
+    source_labels,
     SpecialistSlideWriter,
     TableSlideAgent,
     TextSlideAgent,
@@ -55,6 +58,11 @@ class HeuristicSlideWriter:
         slides: list[SlideSpec] = []
         for item in outline.slides:
             evidence_items = evidence.require(item.evidence_ids)
+            layout = (
+                SlideLayout.BULLETS
+                if item.layout == SlideLayout.TIMELINE
+                else item.layout
+            )
             slides.append(
                 SlideSpec(
                     slide_id=item.slide_id,
@@ -68,9 +76,9 @@ class HeuristicSlideWriter:
                         else f"{item.objective}。讲解重点：{item.key_message}"
                     ),
                     evidence_ids=item.evidence_ids,
-                    citation_labels=self._citations(evidence_items),
-                    layout=item.layout,
-                    layout_id=layout_id_for(item.layout, layouts),
+                    citation_labels=source_labels(evidence_items, self.language),
+                    layout=layout,
+                    layout_id=layout_id_for(layout, layouts),
                 )
             )
         return slides
@@ -146,7 +154,8 @@ class HeuristicSlideWriter:
     def _citations(items: list[EvidenceItem]) -> list[str]:
         labels: list[str] = []
         for item in items:
-            for label in item.citation.replace("，", ",").split(","):
+            raw = item.citation.replace("，", ",")
+            for label in re.split(r",\s*(?![^\[\(]*[\]\)])", raw):
                 label = label.strip()
                 if label and label not in labels:
                     labels.append(label)
@@ -163,23 +172,28 @@ class OpenAICompatibleSlideWriter:
         parallel_workers: int = 1,
         complete: Callable[[str, str], str] | None = None,
         language: str = "zh",
+        style: str = "academic",
+        client: ChatClient | None = None,
+        focus_prompt: str | None = None,
     ) -> None:
         if parallel_workers < 1:
             raise ValueError("parallel_workers 至少为 1")
-        self.model = model or os.getenv("LLM_MODEL", "")
-        self.api_key = api_key or os.getenv("LLM_API_KEY", "")
-        self.base_url = (
-            base_url or os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"
-        ).rstrip("/")
-        self.timeout = timeout or model_timeout()
+        self._client = client or ChatClient(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            complete=complete,
+        )
+        self.model = self._client.model
+        self.api_key = self._client.api_key
+        self.base_url = self._client.base_url
+        self.timeout = self._client.timeout
         self.parallel_workers = parallel_workers
         self.language = language
+        self.style = normalize_style(style)
+        self.focus_prompt = focus_prompt
         self._complete = complete
-        if complete is None:
-            if not self.model:
-                raise ValueError("缺少 LLM_MODEL")
-            if not self.api_key:
-                raise ValueError("缺少 LLM_API_KEY")
 
     def write(
         self,
@@ -201,7 +215,7 @@ class OpenAICompatibleSlideWriter:
                 "evidence_id": item.evidence_id,
                 "kind": item.kind.value,
                 "section": item.section,
-                "text": (item.summary or item.quote)[:360],
+                "text": evidence_payload_text(item),
                 "citation": item.citation,
             }
             for item in evidence.items
@@ -209,7 +223,12 @@ class OpenAICompatibleSlideWriter:
         ]
         if is_english(self.language):
             system = (
-                "You write slides for a thesis defense from the outline and evidence. "
+                "You write slides for a thesis defense; your reader is the committee. "
+                "Decide what the committee should remember from this slide: state the takeaway "
+                "as a judgment, never as filler like “the proposed method achieves good results”. "
+                "Lead each bullet with its conclusion and support it with data from the evidence, "
+                "paraphrased in your own words—never copy long stretches of the source text "
+                "(terms, method names and numbers excepted). "
                 "Keep the outline slide_id and order; only cite evidence_ids allowed for that slide; "
                 "never invent facts. " + bullet_rule(self.language) + "; " + notes_rule(self.language) + ". "
                 "visual may be null or use "
@@ -220,25 +239,44 @@ class OpenAICompatibleSlideWriter:
             )
         else:
             system = (
-                "你是论文答辩单页写手。根据大纲和证据写每页内容。"
+                "你是论文答辩单页写手，读者是答辩委员会。根据大纲和证据写每页内容。"
+                "先想清楚这一页要让评委记住什么：核心结论直接给判断，"
+                "不要写“本文提出了”“实验表明效果良好”这类空话；"
+                "每条要点以结论开头，用证据里的数据或事实支撑，并用自己的话改写——"
+                "除术语、方法名和数值外，连续表述不得照抄论文原文。"
+                "好要点的风格示例（数字仅为格式示例，禁止照抄）："
+                "“多粒度索引把召回率从 71% 提到 79%，代价是索引体积增加 18%”；"
+                "坏示例：“实验结果表明所提方法取得了较好的效果”。"
                 "必须保持大纲的 slide_id 和顺序；只能引用该页 given evidence_ids；"
                 "不要编造论文没有的事实。每页 2-5 条要点，每条不超过 40 字；"
-                "speaker_notes 写 80-150 字；visual 可以为 null，或使用 "
+                "speaker_notes 写 80-150 字，按“先结论、再证据、最后回应可能的追问”组织；"
+                "visual 可以为 null，或使用 "
                 '{"kind":"figure|table|chart|diagram","description":"...",'
                 '"evidence_id":"EV-001"}。'
+                "时间线页（layout 为 timeline）必须额外给出 timeline：2-5 个时间点，按时间先后排列，"
+                '每个写成 {"label": "时间或阶段，不超过 40 字", '
+                '"text": "这一阶段发生了什么，不超过 120 字"}；时间点只能来自证据。'
                 "只输出 JSON：{\"slides\": [{\"slide_id\": \"S01\", "
                 "\"title\": \"...\", \"key_message\": \"...\", "
                 "\"bullets\": [\"...\"], \"visual\": null, "
                 "\"speaker_notes\": \"...\", \"evidence_ids\": [\"EV-001\"]}]}。"
             )
-        user = json.dumps(
-            {
-                "outline": outline.model_dump(mode="json"),
-                "design": design.model_dump(mode="json"),
-                "evidence": evidence_payload,
-            },
-            ensure_ascii=False,
+        system = append_prompt_presets(
+            system,
+            stage="writer",
+            style=self.style,
+            language=self.language,
+            focus_prompt=self.focus_prompt,
         )
+        user_payload: dict = {
+            "outline": outline.model_dump(mode="json"),
+            "design": design.model_dump(mode="json"),
+            "evidence": evidence_payload,
+        }
+        focus = normalize_focus_prompt(self.focus_prompt)
+        if focus:
+            user_payload["focus_prompt"] = focus
+        user = json.dumps(user_payload, ensure_ascii=False)
 
         last_error = ""
         for _ in range(2):
@@ -311,16 +349,20 @@ class OpenAICompatibleSlideWriter:
                 "evidence_id": item.evidence_id,
                 "kind": item.kind.value,
                 "section": item.section,
-                "text": (item.summary or item.quote)[:360],
+                "text": evidence_payload_text(item),
                 "citation": item.citation,
             }
             for item in allowed_items
         ]
         if is_english(self.language):
             system = (
-                "You write one slide of a thesis defense from the full outline, the current "
-                "slide objective and the given evidence. Do not repeat other slides and never "
-                "invent facts. " + bullet_rule(self.language) + "; " + notes_rule(self.language) + ". "
+                "You write one slide of a thesis defense for the committee, from the full outline, "
+                "the current slide objective and the given evidence. State the takeaway as a "
+                "judgment; lead each bullet with its conclusion, support it with the evidence's "
+                "data and paraphrase in your own words—never copy long stretches of the source "
+                "text (terms, method names and numbers excepted). Do not repeat other slides "
+                "and never invent facts. "
+                + bullet_rule(self.language) + "; " + notes_rule(self.language) + ". "
                 "visual may be null or use "
                 '{"kind":"figure|table|chart|diagram","description":"...","evidence_id":"EV-001"}. '
                 "Output JSON only: {\"slide\": {\"slide_id\": \"...\", \"title\": \"...\", "
@@ -329,9 +371,16 @@ class OpenAICompatibleSlideWriter:
             )
         else:
             system = (
-                "你是论文答辩单页写手。根据整份大纲、当前页目标和给定证据，只写当前这一页。"
+                "你是论文答辩单页写手，读者是答辩委员会。根据整份大纲、当前页目标和给定证据，只写当前这一页。"
+                "先想清楚这一页要让评委记住什么：核心结论直接给判断，不要写“本文提出了”这类空话；"
+                "每条要点以结论开头，用证据里的数据或事实支撑，并用自己的话改写——"
+                "除术语、方法名和数值外，连续表述不得照抄论文原文。"
+                "好要点的风格示例（数字仅为格式示例，禁止照抄）："
+                "“多粒度索引把召回率从 71% 提到 79%，代价是索引体积增加 18%”；"
+                "坏示例：“实验结果表明所提方法取得了较好的效果”。"
                 "不要重复其他页面的内容，不要编造论文没有的事实。"
-                "2-5 条要点，每条不超过 40 字；speaker_notes 写 80-150 字。"
+                "2-5 条要点，每条不超过 40 字；speaker_notes 写 80-150 字，"
+                "按“先结论、再证据、最后回应可能的追问”组织。"
                 "visual 可以为 null，或使用 "
                 '{"kind":"figure|table|chart|diagram","description":"...",'
                 '"evidence_id":"EV-001"}。只输出 JSON：'
@@ -339,13 +388,24 @@ class OpenAICompatibleSlideWriter:
                 '"key_message": "...", "bullets": ["..."], "visual": null, '
                 '"speaker_notes": "...", "evidence_ids": ["EV-001"]}}。'
             )
+        system = append_prompt_presets(
+            system,
+            stage="writer",
+            style=self.style,
+            language=self.language,
+            focus_prompt=self.focus_prompt,
+        )
+        user_payload: dict = {
+            "narrative": narrative,
+            "design": design.model_dump(mode="json"),
+            "slide": outline_slide.model_dump(mode="json"),
+            "evidence": evidence_payload,
+        }
+        focus = normalize_focus_prompt(self.focus_prompt)
+        if focus:
+            user_payload["focus_prompt"] = focus
         user = json.dumps(
-            {
-                "narrative": narrative,
-                "design": design.model_dump(mode="json"),
-                "slide": outline_slide.model_dump(mode="json"),
-                "evidence": evidence_payload,
-            },
+            user_payload,
             ensure_ascii=False,
         )
         last_error = ""
@@ -380,18 +440,11 @@ class OpenAICompatibleSlideWriter:
         )
 
     def _chat(self, system: str, user: str) -> str:
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
-        return request_chat(self.base_url, self.api_key, self.timeout, self.model, messages)
+        return self._client.complete(system, user)
 
     @staticmethod
     def _json_object(text: str) -> dict:
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError(f"模型没有返回 JSON：{text[:120]}")
-        return json.loads(text[start : end + 1])
+        return ChatClient.json_object(text)
 
     def _parse(
         self,
@@ -455,6 +508,11 @@ class OpenAICompatibleSlideWriter:
             require_english_prose(self.language, title, key_message, speaker_notes, *clean_bullets,
                                   visual.description if visual else "")
             visual = self._attach_asset(visual, evidence_items)
+            timeline = (
+                parse_timeline(raw.get("timeline"))
+                if outline_slide.layout == SlideLayout.TIMELINE
+                else ()
+            )
             layout = outline_slide.layout
             if visual is not None:
                 layout = (
@@ -462,6 +520,8 @@ class OpenAICompatibleSlideWriter:
                     if visual.kind == VisualKind.TABLE
                     else SlideLayout.FIGURE
                 )
+            if layout == SlideLayout.TIMELINE and not timeline:
+                layout = SlideLayout.BULLETS
             slide = SlideSpec(
                 slide_id=outline_slide.slide_id,
                 title=title,
@@ -470,7 +530,8 @@ class OpenAICompatibleSlideWriter:
                 visual=visual,
                 speaker_notes=speaker_notes,
                 evidence_ids=evidence_ids,
-                citation_labels=HeuristicSlideWriter._citations(evidence_items),
+                citation_labels=source_labels(evidence_items, self.language),
+                timeline=timeline,
                 layout=layout,
                 layout_id=layout_id_for(layout, layouts),
             )
@@ -579,6 +640,9 @@ def build_specialist_slide_writer(
     *,
     checkpoint_path: Path | None = None,
     language: str = "zh",
+    style: str = "academic",
+    focus_prompt: str | None = None,
+    table_ocr: bool = False,
 ):
     if offline or not os.getenv("LLM_API_KEY") or not os.getenv("LLM_MODEL"):
         return SpecialistSlideWriter(
@@ -593,14 +657,14 @@ def build_specialist_slide_writer(
         raise ValueError("启用生图需要配置 IMAGE_MODEL")
     chat = ChatClient()
     return SpecialistSlideWriter(
-        TextSlideAgent(chat, language=language),
+        TextSlideAgent(chat, language=language, style=style, focus_prompt=focus_prompt),
         VisualSlideAgent(
             chat,
             image_generator=image_generator,
             generate_images=generate_images,
             language=language,
         ),
-        TableSlideAgent(TableReader(), language=language),
+        TableSlideAgent(TableReader() if table_ocr else None, language=language),
         parallel_workers=parallel_workers,
         checkpoint_path=checkpoint_path,
     )
@@ -614,6 +678,9 @@ def build_slide_writer(
     *,
     checkpoint_path: Path | None = None,
     language: str = "zh",
+    style: str = "academic",
+    focus_prompt: str | None = None,
+    table_ocr: bool = False,
 ):
     if specialists:
         return build_specialist_slide_writer(
@@ -622,7 +689,15 @@ def build_slide_writer(
             generate_images,
             checkpoint_path=checkpoint_path,
             language=language,
+            style=style,
+            focus_prompt=focus_prompt,
+            table_ocr=table_ocr,
         )
     if offline or not os.getenv("LLM_API_KEY") or not os.getenv("LLM_MODEL"):
         return HeuristicSlideWriter(language=language)
-    return OpenAICompatibleSlideWriter(parallel_workers=parallel_workers, language=language)
+    return OpenAICompatibleSlideWriter(
+        parallel_workers=parallel_workers,
+        language=language,
+        style=style,
+        focus_prompt=focus_prompt,
+    )
