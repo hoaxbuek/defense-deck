@@ -128,6 +128,7 @@ class TestPowerPointPDFExporter:
 
     def test_non_windows_fails_clearly(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(pdf_export, "find_soffice", lambda: None)
         source = tmp_path / "deck.pptx"
         source.write_bytes(b"pptx")
 
@@ -136,6 +137,7 @@ class TestPowerPointPDFExporter:
 
     def test_powershell_failure_is_reported(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(pdf_export, "find_soffice", lambda: None)
         calls = []
         monkeypatch.setattr(
             pdf_export.subprocess,
@@ -152,6 +154,7 @@ class TestPowerPointPDFExporter:
 
     def test_missing_output_is_rejected(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(pdf_export, "find_soffice", lambda: None)
         monkeypatch.setattr(pdf_export.subprocess, "run", self._fake_run([], write=False))
         source = tmp_path / "deck.pptx"
         source.write_bytes(b"pptx")
@@ -161,6 +164,7 @@ class TestPowerPointPDFExporter:
 
     def test_timeout_and_bad_inputs(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(pdf_export, "find_soffice", lambda: None)
 
         def timeout(*args, **kwargs):
             raise pdf_export.subprocess.TimeoutExpired(cmd="powershell", timeout=1)

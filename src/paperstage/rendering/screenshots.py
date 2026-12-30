@@ -196,7 +196,7 @@ class PowerPointScreenshotExporter:
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     timeout=self.timeout,
                 )
             except FileNotFoundError as exc:
