@@ -1701,7 +1701,7 @@
             <span class="num">${pad2(slide.number)}</span>
           </figcaption>
           <div class="gallery-actions">
-            ${slide.cover ? "" : `<button type="button" data-review="${slide.slide_id}" data-part="${slide.part || 1}">${t("deck.review_page")}</button>`}
+            ${slide.cover ? "" : html`<button type="button" data-review="${slide.slide_id}" data-part="${slide.part || 1}">${t("deck.review_page")}</button>`}
           </div>
         </figure>
       `)

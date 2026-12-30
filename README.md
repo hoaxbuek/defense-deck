@@ -1,6 +1,8 @@
 # PaperStage · 论文答辩工作台
 
-输入论文，生成带演讲备注、可追溯证据和预答辩问题的可编辑 PPTX。
+[![CI](https://github.com/hoaxbuek/defense-deck/actions/workflows/ci.yml/badge.svg)](https://github.com/hoaxbuek/defense-deck/actions/workflows/ci.yml)
+
+输入论文（PDF/DOCX），生成带演讲备注、可追溯证据、Claim 级数值/语义审计和预答辩问题的可编辑 PPTX。
 
 ## 项目结构
 
@@ -70,11 +72,13 @@
 - 成稿页的「版本对比」把任意两次渲染并排看：左侧选历史版本，右侧是当前版本，支持翻页和 ← → 键。每次渲染都写在独立的 `renders/<run_id>/`，所以改一版就能对比。接口是 `GET /api/projects/<id>/renders` 和 `GET /api/projects/<id>/renders/<run_id>/screenshots/<index>`（路径只能落在项目目录内）。
 - 「审计/版本」标签页汇总项目时间线（创建、大纲生成/批准、成稿、每次渲染、质检、自动修订、单页修改、导出、PDF 导出和评论），并选择两个版本或单页查看语义差异：标题、关键结论、要点、证据编号、布局、演讲备注以及 QA 与审批状态。接口是 `GET /api/projects/<id>/timeline` 和 `GET /api/projects/<id>/diff?from_run=...&to_run=...&slide_id=S01`。以后每次渲染都在渲染目录写入紧凑快照 `deck-snapshot.json`；旧项目没有快照时回退到单页修改历史（`slide_review_history`），再没有就只比较截图与分页信息。
 - 单页审阅页底部可以给当前页写评论：支持回复、标记已解决/重新打开和删除。评论按项目保存在 `comments.json`（文件锁 + 原子写），接口为 `GET/POST /api/projects/<id>/comments`、`POST /api/projects/<id>/comments/<comment_id>/replies`、`POST /api/projects/<id>/comments/<comment_id>/resolve` 和 `DELETE /api/projects/<id>/comments/<comment_id>`。开启认证时评论作者/解决人取当前登录用户并沿用项目归属校验；单用户模式默认作者为 `local`。
-- 成稿页的「导出 PDF」和命令行 `--export-pdf` 通过 PowerPoint COM `ExportAsFixedFormat` 导出当前 PPTX；网页接口是 `POST /api/projects/<id>/export/pdf` 与下载 `GET /api/projects/<id>/export/pdf`。导出服务可注入，非 Windows、未安装 PowerPoint 或 COM 失败会返回明确错误（HTTP 503 / CLI 非零退出）。导出文件保存在项目目录 `exports/` 下，不要求先批准导出。
+- 成稿页的「证据审计」（`POST /api/projects/<id>/claim-audit`）按 `deck_sha256` 逐条核查页面论断的数值出处（含同表同列派生差值校验）与语义支撑；存在未语义核验的论断时，导出审批返回 `HTTP 428` 需补跑模型核验或显式确认。
+- 成稿页的「导出 PDF」和命令行 `--export-pdf` 支持跨平台回退（`PAPERSTAGE_PDF_BACKEND=auto|powerpoint|libreoffice`）：Windows 优先 PowerPoint COM `SaveAs`，失败或 Linux/macOS 环境自动回退 `soffice --headless --convert-to pdf`（截图同理支持 `pdftoppm` 回退），并配套根目录 `Dockerfile`（内置 LibreOffice、Poppler 与 Noto CJK 字体）。PDF 导出要求当前版本通过 QA 并已批准导出，`exports/pdf-export.json` 记录源 PPTX 相对路径与 SHA-256，重渲染后旧 PDF 自动失效（下载返回 `409`）。
 
   ```powershell
   .\.venv\Scripts\paperstage.exe --project .\var\web-projects\<project_id>\project.json --export-pdf --pdf-out .\deck.pdf
   ```
+- 渲染与抽取安全加固：`LocalPaperExtractor` 在解析阶段统一清洗 XML 1.0 非法 C0/DEL 控制字符，防止落盘 PPTX 出现 `_x0003_` 字面乱码；上游概念插图外链下载（`features/writing/image_generator.py`）默认仅允许 `https`、阻断私网/回环 IP（防 SSRF）、逐跳校验重定向并设 `10 MB` 流式体积上限；Web 状态变更路由通过 `_project_lock`、`ProjectStore.update()` 与跨线程 `ContextVar` 写栅栏防止并发丢写。
 - 渲染质检新增确定性的字体回退检测：把 Deck 主题字体和渲染文本帧用到的字体与本机可用字体（Windows 注册表、常见字体目录或 `PAPERSTAGE_AVAILABLE_FONTS` 覆盖）比对，缺失时给出**不阻塞导出**的 warning；无法枚举本机字体时跳过检查。
 
 上传的论文和生成产物保存在本地项目目录 `var/web-projects/<project_id>/`。「来源与参数」底部的「最近项目」按修改时间列出全部项目，可以直接打开或删除；有任务在跑时删除会被拒绝，删除会连同论文、成稿和截图一起清掉。启用真实模型后，流程会把选定的论文摘录发给配置的模型服务，启用表格 OCR 时也会发送表格裁图。勾选“离线规则模式”可在本机完成规则生成。
@@ -89,14 +93,13 @@
 
 完整可渲染架构源文件见 [`docs/architecture.md`](docs/architecture.md)，视觉版见 [`docs/architecture.html`](docs/architecture.html)。
 
-- Web 工作台：![Web 工作台](docs/screenshots/web-workbench-full.png)
+- Web 工作台（11 页实拍成稿 + 审批/质检门禁）：![Web 工作台](docs/screenshots/web-workbench-full.png)
+- 截图灯箱（高清单页预览）：![截图灯箱](docs/screenshots/lightbox.png)
 - 移动端单页审阅：![移动端单页审阅](docs/screenshots/mobile-slide.png)
-- 截图灯箱：![截图灯箱](docs/screenshots/lightbox.png)
-- 自动修订前后：![自动修订](docs/screenshots/revision-before-after.png)
-- 原生图表页：![原生图表](docs/screenshots/native-chart.png)
-- 成稿总览：![成稿总览](docs/screenshots/deck-contact-sheet.png)
+- 论文图表与结论卡片页：![图表与结论页](docs/screenshots/slide-figure-card.png)
+- 11 页成稿总览：![成稿总览](docs/screenshots/deck-contact-sheet.png)
 
-工作台截图来自当前 PaperStage 前端和真实的 Attention 项目；修订截图来自 `--revision-rounds 1` 的渲染回执，左侧是 round-00 的溢出页，右侧是 round-01 通过 QA 的页面。
+以上截图均来自当前最新版本 PaperStage 前端与真实中文论文《大型语言模型：原理、实现与发展》的全流程渲染结果。
 
 ## 快速开始
 
