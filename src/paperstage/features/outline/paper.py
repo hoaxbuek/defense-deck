@@ -14,6 +14,8 @@ _HEADING_RE = re.compile(
     r"致谢|Appendix|附录|绪论|结论)",
     re.I,
 )
+# XML 1.0 非法 C0 控制字符（排除 \t \n \r）及 DEL：若残留进文本，python-pptx 会落盘成 _x0003_ 等字面乱码。
+_XML_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
 _FRONT_MATTER_RE = re.compile(
     r"(provided proper attribution|arxiv:|copyright|permission|license|"
     r"@|university|institute|google research|google brain|微软|大学|学院|研究所)",
@@ -636,7 +638,7 @@ class LocalPaperExtractor:
             rows = []
             for row in table.rows:
                 cells = [
-                    re.sub(r"\s+", " ", cell.text).strip()
+                    re.sub(r"\s+", " ", self._strip_control_chars(cell.text)).strip()
                     for cell in row.cells
                 ]
                 rows.append(cells)
@@ -1010,7 +1012,12 @@ class LocalPaperExtractor:
         return candidates
 
     @staticmethod
+    def _strip_control_chars(text: str) -> str:
+        return _XML_CONTROL_RE.sub(" ", text)
+
+    @staticmethod
     def _normalize(text: str) -> str:
+        text = _XML_CONTROL_RE.sub(" ", text)
         text = text.replace("\u3000", " ").replace("\xa0", " ")
         text = re.sub(r"[ \t]+", " ", text)
         lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -1111,7 +1118,7 @@ class LocalPaperExtractor:
 
     @staticmethod
     def _summary(text: str, caption: bool = False) -> str:
-        text = re.sub(r"\s+", " ", text).strip()
+        text = re.sub(r"\s+", " ", _XML_CONTROL_RE.sub(" ", text)).strip()
         if caption:
             summary = text
         else:
@@ -1128,7 +1135,7 @@ class LocalPaperExtractor:
 
     @staticmethod
     def _clip(text: str, limit: int = 1200) -> str:
-        clean = re.sub(r"\s+", " ", text).strip()
+        clean = re.sub(r"\s+", " ", _XML_CONTROL_RE.sub(" ", text)).strip()
         return clean[:limit] + ("…" if len(clean) > limit else "")
 
     @staticmethod

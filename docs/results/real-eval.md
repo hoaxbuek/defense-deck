@@ -59,7 +59,7 @@
   2. 清洗漏过控制字符：`paper.py` 的 `_normalize`（L1013–1017）只替换 `\u3000`/`\xa0`、压缩 `[ \t]+`、按 `splitlines()` 切行去空行。`\x03`（ETX）、`\x14`（DC4）等既不被正则 `\s` 匹配，也不是 Python `splitlines()` 的行分隔符，因此原样保留进 `EvidenceItem.quote/summary`；`_summary`（L1113–1127）同样只做 `re.sub(r"\s+", " ", ...)`。
   3. 落盘变成可见乱码串：渲染器把要点写入 PPTX 时，`python-pptx` 会把 XML 1.0 不允许的 C0 控制字符序列化为下划线转义字面量写入 `<a:t>`。内存实验实测：向文本框写入 `"7KRXJKW\x03\x14 QHHG"` 保存后，slide XML 与重新读取的文本都是字面字符串 `7KRXJKW_x0003__x0014_ QHHG`，在 PowerPoint 里直接显示 `_x0003_`。本地留存的历史 `react` PPTX 第 S01、S02、S05 页（共 **3 页**）正文确实含成串 `7KRXJKW_x0003__x0014_...`。
   4. 自动门禁全部放行：`keyword_coverage`（`evals/run.py` L218–228）是在**整份证据库** `evidence.items` 的 `summary + quote` 上匹配关键词子串，不是在生成的幻灯片正文上统计，且只有 `< 0.5` 才判失败（`react` 为 `0.8`，远高于阈值）；`RenderQA` 只检查几何框溢出、重叠与出界，乱码字符串长度正常就不触发任何 `ERROR`。
-- **待复核项**：对照 `react.pdf` 第 2 页原始页面截图人工确认字体编码错位范围；验证当前 `paper.py` 重抽结果（缓存存在时 `evals/real.py` `prepare_case` 直接读旧 JSON 缓存，会掩盖抽取器后续修复）；评估在抽取层加“非常见字符/控制字符比例 + 不可映射乱码块剔除或转图片 OCR/视觉转录”规则的效果。
+- **已落地止血与待复核项**：`paper.py`（`_XML_CONTROL_RE` 应用于 `_normalize`、`_summary`、`_clip` 与 DOCX 表格单元格）已落地 XML 非法 C0/DEL 控制字符清洗，并用 `tests/test_extractors.py` 端到端验证落盘 PPTX 不再产生 `_x0003_` 字面乱码（上方 2026-12-04 历史评分表保持原样不改写）。后续仍待复核：对照 `react.pdf` 第 2 页原始页面截图人工确认字体编码错位范围；清理旧证据缓存后重抽并评估不可映射乱码块转图片视觉转录的效果。
 
 #### 根因二：离线写作器不生成原生图表，视觉页退化为文字占位框，而占位只是 warning、QA 又关闭了截图检查
 

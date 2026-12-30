@@ -353,3 +353,30 @@ def test_vector_figure_export_prefers_full_cluster_over_sparse_frame(tmp_path) -
     # 裁图宽度必须覆盖左侧刻度与 3 个模型名（约 145pt 以上），而非只裁内框（约 130pt）
     # 200dpi 下 145pt 约 400px；窄内框裁剪宽度会明显更小
     assert w >= 360, f"图宽度 {w} 异常偏小，疑似只裁了外框"
+
+
+def test_normalize_and_summary_strip_xml_illegal_c0_control_chars(tmp_path) -> None:
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    raw = "Thought\x03\x14Action\x00\x1fResult\x7f\nLine\t2\x0b\x0cEnd"
+    normalized = LocalPaperExtractor._normalize(raw)
+    assert normalized == "Thought Action Result\nLine 2 End"
+    assert not any(ord(ch) < 32 and ch not in "\n\t\r" for ch in normalized)
+    assert "\x7f" not in normalized
+
+    summary = LocalPaperExtractor._summary("Metric\x03is\x1492.4%.")
+    assert summary == "Metric is 92.4%."
+    assert LocalPaperExtractor._clip("Alpha\x03Beta\x14Gamma") == "Alpha Beta Gamma"
+
+    # 端到端验证：经 _normalize 清洗后写入 PPTX，不再被 python-pptx 转义为 _x0003_ 等字面乱码。
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(5), Inches(1))
+    box.text_frame.text = normalized
+    out = tmp_path / "clean-control.pptx"
+    deck.save(out)
+    reloaded = Presentation(out)
+    rendered_text = reloaded.slides[0].shapes[0].text_frame.text
+    assert "_x00" not in rendered_text
+    assert "Thought Action Result" in rendered_text

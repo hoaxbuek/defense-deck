@@ -1,7 +1,7 @@
 name: test
 on: [push, pull_request]
 jobs:
-  verify:
+  verify-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -12,3 +12,24 @@ jobs:
       - run: python -m pytest -q
       - name: Verify chart benchmark
         run: python -c "from evals.chart_benchmark import run; report = run(); assert report['passed'] == report['total'], report"
+
+  verify-linux-and-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q
+      - name: Verify chart benchmark
+        run: python -c "from evals.chart_benchmark import run; report = run(); assert report['passed'] == report['total'], report"
+      - name: Build cross-platform Docker image
+        run: docker build -t paperstage:test .
+      - name: Verify LibreOffice and Poppler backends inside container
+        run: >-
+          docker run --rm --entrypoint python paperstage:test -c
+          "from paperstage.rendering.office_cli import find_soffice, find_pdftoppm;
+          s, p = find_soffice(), find_pdftoppm();
+          assert s and p, f'missing binaries: soffice={s}, pdftoppm={p}';
+          print('verified:', s, p)"
